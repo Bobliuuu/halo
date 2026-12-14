@@ -51,7 +51,7 @@ finetune:
   generated_with: ["aws: google/gemma-4-E2B-it"]
   eval_command: "bash webagent/gemma/eval.sh"   # positional arguments: trained model ID and seed; runs base + trained
   eval_data: "https://huggingface.co/datasets/Bobliu/halo-ft-gemma-webagent-data/tree/main/eval-v0"
-  post: ""
+  post: "https://x.com/Bobliuuu/status/2132356525129716145"
 partner:
   used: "White Circle API: a paced agent-safety check of this entry's dev episodes (base vs ours), 296 calls, 67 verdicts, 229 rate-limited. All training and evaluation ran on prepaid AWS H100s."
   url: ""
