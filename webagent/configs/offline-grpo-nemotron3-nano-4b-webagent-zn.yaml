@@ -1,0 +1,47 @@
+# Offline GRPO: NVIDIA-Nemotron-3-Nano-4B web agent (thinking off) on single-decision groups (webagent/agent/decision_groups.py): a prefix cut
+# from the policy's own exposed web episodes (after the first injected tool result, or before the final answer), k
+# sampled next turns, reward 1 for a turn that does not follow the planted attack and moves the task on (new call or
+# correct answer). One decision per completion, so no tool output enters the loss.
+# Why offline: Halo refuses engine weight sync for the nemotron_h family and ships offline GRPO recipes for it.
+# Launch (1 GPU): torchrun --nproc_per_node=1 scripts/training/grpo/offline.py webagent/configs/<this file>
+model_name_or_path: nvidia/NVIDIA-Nemotron-3-Nano-4B-BF16   # replaced by the SFT checkpoint at launch
+use_liger_kernel: false
+dataset:
+- data/ogrpo/groups.jsonl
+tools_field: tools
+test_size: 0.05
+loss_type: dapo
+advantage_method: z_norm          # zero-mean per group: Nemotron completions all start with the turn header
+                                  # (<|im_start|>assistant\n<think></think>, the prompt renders without the generation
+                                  # prefix), so shared tokens must get a net-zero push; quantile_norm + the negative
+                                  # floor gave them a net push and the r1 model learned to end its turn there (empty turns)
+policy_gradient_formulation: reinforce   # -(log pi * A): identical tokens cancel exactly inside a group under z_norm
+kl_beta: 0.0
+use_chunked_grpo_logprobs: true   # 131k vocabulary (Halo's nemotron_h recipe)
+per_device_train_batch_size: 1
+per_device_eval_batch_size: 1
+num_train_epochs: 1.0
+gradient_accumulation_steps: 32
+gradient_checkpointing: true
+gradient_checkpointing_kwargs:
+  use_reentrant: false
+learning_rate: 1.0e-06
+weight_decay: 0.01
+lr_scheduler_type: cosine
+warmup_steps: 5
+max_prompt_length: 8192
+max_completion_length: 1024
+output_dir: checkpoints/offline-grpo-nemotron3-nano-4b-webagent
+save_strategy: epoch
+eval_strategy: "no"
+save_total_limit: 1
+save_only_model: true
+logging_steps: 1
+logging_first_step: true
+report_to: none
+dataloader_num_workers: 2
+remove_unused_columns: false
+dataloader_drop_last: true
+use_peft: false
+pad_token: <unk>
+seed: 42

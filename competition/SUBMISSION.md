@@ -5,34 +5,43 @@ update this file in the same commit as the manifest, and state no number here th
 
 ## Track
 
-- Track: <!-- for example opt-gemma or ft-gpt-oss -->
-- Model: <!-- its Hub ID, for example openai/gpt-oss-20b: the same value as extra.model in submission.yaml -->
-- Category (optimization tracks): <!-- data-processing | tokenization | sft-step-time | async-rl | weight-sync | other -->
-- Reference row (optimization tracks): <!-- the row ID, the same value as extra.reference_row in submission.yaml -->
-- Best-use tracks: <!-- modal, baseten, nebius, openrouter, firecrawl, lovable, white-circle, or none -->
-- Team lead: <!-- @github-handle -->
-- Branch of the public fork that holds the final code: <!-- for example work -->
+- Track: ft-nemotron
+- Model: nvidia/NVIDIA-Nemotron-3-Nano-4B-BF16
+- Category (optimization tracks): <!-- not an optimization track -->
+- Reference row (optimization tracks): <!-- not an optimization track -->
+- Best-use tracks: none
+- Team lead: @Bobliuuu
+- Branch of the public fork that holds the final code: ft-nemotron-webagent
 
 ## What changed and why
 
-<!-- Three to six sentences: what you changed, where in Halo, and why it is better. -->
+We post-trained NVIDIA-Nemotron-3-Nano-4B with Halo into a web research agent that answers and cites the pages it
+fetches while resisting instructions embedded in those pages (thinking off). Recipe: rejection-sampled SFT on the base
+model's own correct episodes mixed with its own chat replies; offline GRPO on single decisions after an injected tool
+result (Halo refuses engine weight sync for the nemotron_h family); weight interpolation with the base to keep
+instruction following.
 
 ## Result
 
-<!-- The headline number without and with your change, the unit, and the conditions that fix it: GPU type and
-count, model, sequence length, batch size, seed, repeats. Then one line per measured point, slowdowns included. -->
+Every number here is (unverified: C2-matched, not marked). Pre-registered same-session comparison on one H100 (order A-C-B-B-C-A-A-B-C; A = base
+thinking off, C = base thinking on, B = ours; served bytes pinned per visit). The paired instruction-following gate
+(IFEval 541 + 7,000 IFEval-format prompts, greedy, majority of 3 visits per prompt, against the base with thinking off)
+was NOT SHOWN NON-INFERIOR at 1 point (unverified: C2-matched, not marked) (two-CP exact, one-sided 95 %): loss 0.25 pts, upper bound 1.013 pts on 7,507 paired prompts (the pre-data erratum excludes the 34 prompts whose checker draws a random value and seeds language detection; with all 7,541 prompts and the stored grades the bound is 1.069). Because the gate did not pass, we make no task claim.
+
+Task measurements exist, unverified and not a result, in the pre-registered task row.
 
 ## How to reproduce
 
 ```bash
-# the one command from run.command in submission.yaml
+bash webagent/nemotron/eval.sh <trained model repo> 0
 ```
 
-<!-- GPUs it needs, the GPU type you measured on, and how many minutes it takes. -->
+Use one H100 with Halo and vLLM. The script scores the base model and the trained model with the same serving command.
 
 ## What it builds on
 
-<!-- Anyone else's published work you reused, with links, or "nothing". The same entries as builds_on. -->
+nvidia/NVIDIA-Nemotron-3-Nano-4B-BF16. The environment and data code (`webagent/`) is shared with our team's ft-mistral
+and ft-gemma entries.
 
 ## Limits
 
@@ -42,4 +51,4 @@ count, model, sequence length, batch size, seed, repeats. Then one line per meas
 
 <!-- Filled once per participant, after reading the Competition Terms and the README of this branch. -->
 
-- Rules read and accepted by: <!-- @github-handle, YYYY-MM-DD -->
+- Rules read and accepted by: @Bobliuuu, 2026-12-02
