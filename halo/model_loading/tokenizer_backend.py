@@ -6,6 +6,9 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING, Any, Literal, get_args
 
+from transformers import PreTrainedTokenizerBase, TokenizersBackend
+from transformers.tokenization_utils_base import PaddingStrategy, TruncationStrategy
+
 if TYPE_CHECKING:
     from transformers import PreTrainedTokenizer
 
@@ -141,3 +144,37 @@ def install_processor_backend(processor: Any, backend: str) -> Any:
         raise ValueError(f"tokenizer_backend={backend!r} requires a processor with a .tokenizer attribute.")
     processor.tokenizer = resolve_tokenizer_backend(tokenizer, backend)
     return processor
+
+
+def _encodes_through_backend(tokenizer: Any) -> bool:
+    """Whether ``tokenizer(texts)`` is exactly transformers' Rust batch encode: a ``TokenizersBackend`` whose type
+    overrides none of the call path. ``type()``, not ``isinstance()``, so a proxy spoofing ``__class__`` is excluded."""
+    cls = type(tokenizer)
+    return (
+        issubclass(cls, TokenizersBackend)
+        and cls.__call__ is PreTrainedTokenizerBase.__call__
+        and cls._encode_plus is TokenizersBackend._encode_plus
+        and not hasattr(tokenizer, "_switch_to_input_mode")
+    )
+
+
+def encode_texts(tokenizer: PreTrainedTokenizer, texts: list[str], *, add_special_tokens: bool) -> list[list[int]]:
+    """The untruncated, unpadded ``input_ids`` of ``tokenizer(texts, add_special_tokens=...)``. A Rust-backed HF
+    tokenizer encodes through ``encode_batch_fast``, the same pipeline without the character offsets the ids never
+    read; any other tokenizer (a slow one, the gigatoken proxy) through its own call."""
+    if not texts:
+        return []
+    if not _encodes_through_backend(tokenizer):
+        return tokenizer(texts, add_special_tokens=add_special_tokens, truncation=False)["input_ids"]
+    # The state the call itself sets before encoding: no truncation or padding, its split_special_tokens.
+    tokenizer.set_truncation_and_padding(
+        padding_strategy=PaddingStrategy.DO_NOT_PAD,
+        truncation_strategy=TruncationStrategy.DO_NOT_TRUNCATE,
+        max_length=None,
+        stride=0,
+        pad_to_multiple_of=None,
+        padding_side=None,
+    )
+    backend = tokenizer.backend_tokenizer
+    backend.encode_special_tokens = tokenizer.split_special_tokens
+    return [encoding.ids for encoding in backend.encode_batch_fast(texts, add_special_tokens=add_special_tokens)]
