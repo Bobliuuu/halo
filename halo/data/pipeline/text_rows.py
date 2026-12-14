@@ -1,9 +1,12 @@
 """Text row processors: the per-row chat render and tokenization a coordinated map runs over a text corpus."""
 
 import functools
+import itertools
 from collections.abc import Callable
 from typing import Any
 
+import numpy as np
+import pyarrow as pa
 from transformers import PreTrainedTokenizer
 
 from halo.data.chat_render import (
@@ -19,6 +22,7 @@ from halo.data.conversation import (
     resolve_json_value,
 )
 from halo.data.pipeline.rejected_rows import build_rejection_row
+from halo.model_loading.tokenizer_backend import encode_texts, newline_cut_pre_tokenizer, python_normalizer
 from halo.models.introspection.context_window import is_bounded_length
 
 _TEXT_RENDER_KNOBS = (
@@ -152,31 +156,46 @@ def build_chat_row_processor(
     return process_row
 
 
-def build_text_row_processor(
+def build_text_batch_processor(
     tokenizer: PreTrainedTokenizer,
     max_length: int,
     text_field: str = "text",
     append_eos: bool = True,
     truncate: bool = True,
-) -> Callable[[dict[str, Any]], dict[str, Any]]:
-    """Row map for raw-text (pretraining) documents: a trailing EOS per document so packing keeps boundaries, the typed
-    rejection row for empty text. ``truncate=False`` when packing leaves the overflow to the strategy (``bfd_split``
-    keeps it, ``bfd`` drops it)."""
+) -> Callable[[dict[str, list]], pa.Table]:
+    """Batched map for raw-text (pretraining) documents: a trailing EOS per document so packing keeps boundaries. One
+    encode (:func:`encode_texts`) covers the batch's documents, with the ids the per-document calls would give. A row
+    :func:`is_valid_example` would reject (no text) is dropped here, so the split needs no filter pass. Returns one
+    table of typed Arrow lists (``input_ids`` int32, ``attention_mask`` int8, the widths ``datasets`` stores them at)
+    built from offsets, not a Python list per row. ``truncate=False`` when packing leaves the overflow to the strategy
+    (``bfd_split`` keeps it, ``bfd`` drops it)."""
     eos_id = tokenizer.eos_token_id
+    add_eos = append_eos and eos_id is not None
+    # Reserve the last slot for EOS before appending, so an at/over-max_length doc keeps its EOS.
+    cap = (max_length - 1 if add_eos else max_length) if truncate else None
+    pre_tokenizer, normalize = newline_cut_pre_tokenizer(tokenizer), python_normalizer(tokenizer)
 
-    def process_row(row: dict[str, Any]) -> dict[str, Any]:
-        text = row.get(text_field)
-        if not isinstance(text, str) or not text:
-            return build_rejection_row()
-        ids = tokenizer(text, add_special_tokens=False, truncation=False)["input_ids"]
-        add_eos = append_eos and eos_id is not None
-        # Reserve the last slot for EOS before appending, so an at/over-max_length doc keeps its EOS.
-        if truncate:
-            cap = max_length - 1 if add_eos else max_length
-            if len(ids) > cap:
-                ids = ids[:cap]
+    def process_batch(batch: dict[str, list]) -> pa.Table:
+        # A missing field drops every row, so the split's refusal names the field.
+        texts = [text for text in batch.get(text_field) or () if isinstance(text, str) and text]
+        encoded = encode_texts(
+            tokenizer, texts, add_special_tokens=False, pre_tokenizer=pre_tokenizer, normalize=normalize
+        )
+        if cap is not None:
+            encoded = [ids[:cap] for ids in encoded]
+        counts = np.fromiter(map(len, encoded), np.int64, count=len(encoded))
+        values = np.fromiter(itertools.chain.from_iterable(encoded), np.int32, count=int(counts.sum()))
         if add_eos:
-            ids = ids + [eos_id]
-        return {"input_ids": ids, "attention_mask": [1] * len(ids)}
+            values = np.insert(values, np.cumsum(counts), eos_id)
+            counts += 1
+        else:
+            counts = counts[counts > 0]  # a document with no ids is a rejected row, as is_valid_example judges it
+        offsets = pa.array(np.concatenate(([0], np.cumsum(counts))), pa.int32())
+        return pa.table(
+            {
+                "input_ids": pa.ListArray.from_arrays(offsets, pa.array(values, pa.int32())),
+                "attention_mask": pa.ListArray.from_arrays(offsets, pa.array(np.ones(len(values), np.int8))),
+            }
+        )
 
-    return process_row
+    return process_batch

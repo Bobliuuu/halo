@@ -3,16 +3,19 @@ deterministic cache file and the others load it back. Set ``HF_DATASETS_CACHE`` 
 
 import contextlib
 import functools
+import gc
 import inspect
 import logging
 import os
 import shutil
 import types
 import uuid
+import weakref
 from collections.abc import Callable
 from typing import Any
 
 import datasets
+import multiprocess
 import numpy as np
 import pyarrow as pa
 import pyarrow.compute as pc
@@ -27,7 +30,12 @@ from halo.data.pipeline.map_cache_key import (
     stamp_cache_key,
     transform_cache_name,
 )
-from halo.data.pipeline.rejected_rows import dataset_total_size, is_valid_example, report_rejected_rows
+from halo.data.pipeline.rejected_rows import (
+    dataset_total_size,
+    judged_in_arrow,
+    report_rejected_rows,
+    valid_examples_mask,
+)
 from halo.data.sources.dataset_cache import publish_cached_download
 from halo.env import env_int
 from halo.hardware import available_cpu_count
@@ -131,25 +139,39 @@ def reject_self_capturing_fn(func: Callable, num_proc: int | None, operation: st
         )
 
 
-def _load_map_callable(payload: bytes, cache_key: str) -> Callable:
-    """The bare callable a :class:`_PickledOnceCallable` pickled; ``cache_key`` only enters the fingerprint."""
-    return ForkingPickler.loads(payload)
+def _load_map_callable(payload: bytes | None, cache_key: str) -> Callable:
+    """The bare callable a :class:`_PickledOnceCallable` pickled; ``cache_key`` also enters the fingerprint. Without a
+    payload the worker was forked from the process that built the callable and finds it in its inherited memory."""
+    if payload is not None:
+        return ForkingPickler.loads(payload)
+    owner = _forked_callables.get(cache_key)
+    if owner is None:
+        raise RuntimeError(f"map callable {cache_key} is not in this worker's memory: was the pool forked before it?")
+    return owner._fn
+
+
+# The live callables, by cache key, that a forked worker inherits instead of unpickling.
+_forked_callables: weakref.WeakValueDictionary[str, "_PickledOnceCallable"] = weakref.WeakValueDictionary()
 
 
 class _PickledOnceCallable:
     """A multi-worker map callable that pickles itself once: ``datasets`` pickles the callable into each task serially,
-    about a second each for a captured tokenizer. ``cache_key`` rides along so the fingerprint ``datasets`` takes of
-    the bytes, which hold no helper's source, changes with the cache name."""
+    about a second each for a captured tokenizer. Under the fork start method it is not pickled at all: the pool's
+    workers are forked after it is built and take it from the memory they inherit. ``cache_key`` rides along so the
+    fingerprint ``datasets`` takes, which holds no helper's source, changes with the cache name."""
 
     def __init__(self, fn: Callable, fn_kwargs: dict | None, cache_key: str):
         self._fn = functools.partial(fn, **fn_kwargs) if fn_kwargs else fn
         self._cache_key = cache_key
         self._payload: bytes | None = None
+        _forked_callables[cache_key] = self
 
     def __call__(self, *args, **kwargs):
         return self._fn(*args, **kwargs)
 
     def __reduce__(self):
+        if multiprocess.get_start_method() == "fork":
+            return _load_map_callable, (None, self._cache_key)
         if self._payload is None:
             # The pickler the pool's task queue uses, so a worker rebuilds what a per-task pickle would carry.
             self._payload = bytes(ForkingPickler.dumps(self._fn))
@@ -259,6 +281,93 @@ def coordinated_filter(
     return _cached_map_or_filter("filter", dataset, filter_fn, desc, num_proc, filter_kwargs)
 
 
+def _with_format_of(dataset: Dataset | DatasetDict, source: Dataset | DatasetDict) -> Dataset | DatasetDict:
+    if isinstance(dataset, DatasetDict):
+        return DatasetDict({name: _with_format_of(split, source[name]) for name, split in dataset.items()})
+    fmt = source.format
+    return dataset.with_format(
+        fmt["type"], columns=fmt["columns"], output_all_columns=fmt["output_all_columns"], **fmt["format_kwargs"]
+    )
+
+
+def coordinated_drop_rejected(
+    dataset: Dataset | DatasetDict,
+    filter_field: str = "input_ids",
+    desc: str | None = None,
+    num_proc: int = DATASET_NUM_PROC,
+) -> Dataset | DatasetDict:
+    """COLLECTIVE: :func:`coordinated_filter` keeping the rows :func:`is_valid_example` accepts, judged an Arrow batch
+    at a time (:func:`valid_examples_mask`), so a tokenized split is never decoded into Python lists to be filtered.
+    The result keeps the input's format. A split judged in Arrow filters in process: its mask costs less than
+    starting the workers."""
+    filtered = coordinated_filter(
+        dataset.with_format("arrow"),
+        functools.partial(valid_examples_mask, filter_field=filter_field),
+        desc=desc,
+        num_proc=1 if judged_in_arrow(dataset, filter_field) else num_proc,
+        batched=True,
+    )
+    return _with_format_of(filtered, dataset)
+
+
+# Row ranges per worker in :func:`coordinated_weighted_map`: enough that one range's weight error is small, few enough
+# that each range's batch stays large.
+_RANGES_PER_WORKER = 8
+
+
+def _map_row_ranges(ranges: pa.Table, rows: Dataset, batch_fn: Callable) -> pa.Table:
+    """``batch_fn`` over each ``[start, stop)`` row range of ``rows``, the tables in range order."""
+    bounds = zip(ranges.column("start").to_pylist(), ranges.column("stop").to_pylist(), strict=True)
+    return pa.concat_tables([batch_fn(rows[start:stop]) for start, stop in bounds])
+
+
+def coordinated_weighted_map(
+    dataset: Dataset,
+    batch_fn: Callable[[dict[str, list]], pa.Table],
+    weights: np.ndarray,
+    desc: str | None = None,
+    num_proc: int = DATASET_NUM_PROC,
+    cache_key_extras: dict | None = None,
+) -> Dataset:
+    """COLLECTIVE: ``dataset.map(batch_fn, batched=True)`` into a deterministic cache file, its workers handed
+    contiguous row ranges of about equal total ``weights`` (per row) instead of equal row counts, since the map waits
+    for its slowest worker. The rows stay in source order, with no indices mapping, in the input's format;
+    ``batch_fn`` returns an Arrow table, as many rows as it keeps, and the input's columns do not carry over."""
+    cache_file_name = map_cache_file_name(
+        "map",
+        batch_fn,
+        dataset,
+        desc,
+        {"batched": True, "weighted_row_ranges": True},
+        cache_key_extras=cache_key_extras,
+    )
+    num_ranges = max(1, min(len(dataset), num_proc * _RANGES_PER_WORKER))
+    cumulative = np.cumsum(weights, dtype=np.float64)
+    targets = cumulative[-1] * np.arange(1, num_ranges) / num_ranges if len(cumulative) else []
+    bounds = np.unique(np.concatenate(([0], np.searchsorted(cumulative, targets, side="right"), [len(dataset)])))
+    ranges = Dataset.from_dict({"start": bounds[:-1].tolist(), "stop": bounds[1:].tolist()})
+    num_proc = max(1, min(num_proc, len(ranges)))  # no idle worker
+    fn = functools.partial(_map_row_ranges, rows=dataset, batch_fn=batch_fn)
+    if _maps_in_workers(num_proc):
+        fn = _PickledOnceCallable(fn, None, cache_file_name)
+
+    def map_ranges(**operation_kwargs) -> Dataset:
+        return ranges.with_format("arrow").map(
+            fn, batched=True, batch_size=1, remove_columns=["start", "stop"], desc=desc, **operation_kwargs
+        )
+
+    mapped = coordinated_dataset_operation(
+        map_ranges,
+        dataset=dataset,
+        operation_name=f"map operation ({desc})" if desc else "map operation",
+        num_proc=num_proc,
+        cache_file_name=cache_file_name,
+    )
+    # The work items were read as Arrow; the rows leave in the input's format type, as a map's would (its columns are
+    # the input's, gone here).
+    return mapped.with_format(dataset.format["type"], **dataset.format["format_kwargs"])
+
+
 def _run_or_record(work: Callable[[], Any], label: str) -> tuple[Any, BaseException | None]:
     """``(result, failure)``, any ``BaseException`` recorded: a rank-local raise would strand the peers in the join
     that follows, which raises it on every rank."""
@@ -319,7 +428,15 @@ def coordinated_dataset_operation(
     else:
         operation_kwargs["cache_file_name"] = os.path.join(cache_dir, cache_file_name)
 
-    result = run_load_rank_first(functools.partial(operation_fn, **operation_kwargs), operation_name)
+    # Forked workers would otherwise touch (copy-on-write) every page of the parent's heap the collector walks.
+    freeze = effective_num_proc is not None
+    if freeze:
+        gc.freeze()
+    try:
+        result = run_load_rank_first(functools.partial(operation_fn, **operation_kwargs), operation_name)
+    finally:
+        if freeze:
+            gc.unfreeze()
 
     # HF's _fingerprint/cache_files diverge between writer and loader ranks, so stamp a rank-stable key.
     if isinstance(dataset, DatasetDict):
@@ -412,11 +529,8 @@ def coordinated_map_and_filter(
         cache_key_extras=cache_key_extras,
     )
 
-    filtered = coordinated_filter(
-        processed,
-        functools.partial(is_valid_example, filter_field=filter_field),
-        desc=f"filtering rejected {filter_field}",
-        num_proc=num_proc,
+    filtered = coordinated_drop_rejected(
+        processed, filter_field, desc=f"filtering rejected {filter_field}", num_proc=num_proc
     )
 
     report_rejected_rows(original_size, dataset_total_size(filtered), f"processing (checked via {filter_field})")

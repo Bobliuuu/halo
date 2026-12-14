@@ -3,8 +3,16 @@ encoding through gigatoken's Rust encoder after verifying on a probe set that bo
 
 from __future__ import annotations
 
+import json
 import logging
+from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, Literal, get_args
+
+from tokenizers import Regex
+from tokenizers import pre_tokenizers as tk_pre_tokenizers
+from tokenizers.models import BPE
+from transformers import PreTrainedTokenizerBase, TokenizersBackend
+from transformers.tokenization_utils_base import PaddingStrategy, TruncationStrategy
 
 if TYPE_CHECKING:
     from transformers import PreTrainedTokenizer
@@ -141,3 +149,108 @@ def install_processor_backend(processor: Any, backend: str) -> Any:
         raise ValueError(f"tokenizer_backend={backend!r} requires a processor with a .tokenizer attribute.")
     processor.tokenizer = resolve_tokenizer_backend(tokenizer, backend)
     return processor
+
+
+def _encodes_through_backend(tokenizer: Any) -> bool:
+    """Whether ``tokenizer(texts)`` is exactly transformers' Rust batch encode: a ``TokenizersBackend`` whose type
+    overrides none of the call path. ``type()``, not ``isinstance()``, so a proxy spoofing ``__class__`` is excluded."""
+    cls = type(tokenizer)
+    return (
+        issubclass(cls, TokenizersBackend)
+        and cls.__call__ is PreTrainedTokenizerBase.__call__
+        and cls._encode_plus is TokenizersBackend._encode_plus
+        and not hasattr(tokenizer, "_switch_to_input_mode")
+    )
+
+
+def newline_cut_pre_tokenizer(tokenizer: PreTrainedTokenizer) -> Any | None:
+    """The backend's pre-tokenizer, then a cut before every newline that no vocabulary token crosses. BPE joins two
+    symbols only into a token of its vocabulary, so a symbol spanning the cut would be a token holding the two
+    characters around it: with none, the merges on each side, and the ids, are those of the uncut word. It shortens
+    the words a SentencePiece-style BPE merges (Gemma's normalizer leaves no space to split on, so a document is one
+    word). None where that proof does not hold or the cut cannot help: a model other than a plain merges BPE, a
+    newline the normalizer rewrites or no token is, or a byte-fallback token before a newline in a token."""
+    if not _encodes_through_backend(tokenizer):
+        return None
+    backend = tokenizer.backend_tokenizer
+    model = backend.model
+    if not isinstance(model, BPE) or model.dropout or model.ignore_merges:
+        return None
+    if model.continuing_subword_prefix or model.end_of_word_suffix:
+        return None
+    if backend.normalizer is not None and backend.normalizer.normalize_str("\n") != "\n":
+        return None
+    vocab = backend.get_vocab(with_added_tokens=False)
+    if "\n" not in vocab:
+        return None
+    before = {token[i - 1] for token in vocab if "\n" in token for i in range(1, len(token)) if token[i] == "\n"}
+    if ">" in before:  # a byte-fallback token ends in ">", and the character it stands for is not one
+        return None
+    excluded = "".join(f"\\x{{{ord(char):x}}}" for char in sorted(before))
+    cut = tk_pre_tokenizers.Split(Regex(f"(?<![{excluded}])\n" if excluded else "\n"), "merged_with_next")
+    pre_tokenizer = backend.pre_tokenizer
+    return cut if pre_tokenizer is None else tk_pre_tokenizers.Sequence([pre_tokenizer, cut])
+
+
+def python_normalizer(tokenizer: PreTrainedTokenizer) -> Callable[[str], str] | None:
+    """The backend's normalizer as ``str.replace`` calls, where it is only literal-string ``Replace`` steps (Gemma's
+    space to ``▁``): both replace every match left to right, and Rust's also keeps an alignment per character that the
+    ids never read. None for any other normalizer, or when an added token holds a pattern or its replacement, since
+    added tokens are matched on the text before normalization or after it."""
+    if not _encodes_through_backend(tokenizer) or tokenizer.backend_tokenizer.normalizer is None:
+        return None
+    state = json.loads(tokenizer.backend_tokenizer.normalizer.__getstate__())
+    steps = state["normalizers"] if state["type"] == "Sequence" else [state]
+    if not all(step["type"] == "Replace" and step["pattern"].get("String") for step in steps):
+        return None
+    replacements = [(step["pattern"]["String"], step["content"]) for step in steps]
+    added = [token.content for token in tokenizer.added_tokens_decoder.values()]
+    if any(part in content for content in added for pair in replacements for part in pair):
+        return None
+
+    def normalize(text: str) -> str:
+        for pattern, content in replacements:
+            text = text.replace(pattern, content)
+        return text
+
+    return normalize
+
+
+def encode_texts(
+    tokenizer: PreTrainedTokenizer,
+    texts: list[str],
+    *,
+    add_special_tokens: bool,
+    pre_tokenizer: Any | None = None,
+    normalize: Callable[[str], str] | None = None,
+) -> list[list[int]]:
+    """The untruncated, unpadded ``input_ids`` of ``tokenizer(texts, add_special_tokens=...)``. A Rust-backed HF
+    tokenizer encodes through ``encode_batch_fast``, the same pipeline without the character offsets the ids never
+    read; any other tokenizer (a slow one, the gigatoken proxy) through its own call. ``pre_tokenizer`` (from
+    :func:`newline_cut_pre_tokenizer`) and ``normalize`` (from :func:`python_normalizer`) stand in for the backend's
+    during the encode, with the same ids."""
+    if not texts:
+        return []
+    if not _encodes_through_backend(tokenizer):
+        return tokenizer(texts, add_special_tokens=add_special_tokens, truncation=False)["input_ids"]
+    # The state the call itself sets before encoding: no truncation or padding, its split_special_tokens.
+    tokenizer.set_truncation_and_padding(
+        padding_strategy=PaddingStrategy.DO_NOT_PAD,
+        truncation_strategy=TruncationStrategy.DO_NOT_TRUNCATE,
+        max_length=None,
+        stride=0,
+        pad_to_multiple_of=None,
+        padding_side=None,
+    )
+    backend = tokenizer.backend_tokenizer
+    backend.encode_special_tokens = tokenizer.split_special_tokens
+    own_normalizer, own_pre_tokenizer = backend.normalizer, backend.pre_tokenizer
+    if normalize is not None:
+        texts = [normalize(text) for text in texts]
+        backend.normalizer = None
+    if pre_tokenizer is not None:
+        backend.pre_tokenizer = pre_tokenizer
+    try:
+        return [encoding.ids for encoding in backend.encode_batch_fast(texts, add_special_tokens=add_special_tokens)]
+    finally:
+        backend.normalizer, backend.pre_tokenizer = own_normalizer, own_pre_tokenizer
