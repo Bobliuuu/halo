@@ -51,7 +51,7 @@ finetune:
   generated_with: ["aws: nvidia/NVIDIA-Nemotron-3-Nano-4B-BF16"]
   eval_command: "bash webagent/nemotron/eval.sh"   # positional arguments: trained model ID and seed; runs base + trained
   eval_data: "https://huggingface.co/datasets/Bobliu/halo-ft-nemotron-webagent-data/tree/main/eval-v0"
-  post: ""
+  post: "https://x.com/Bobliuuu/status/2132356577453912149"
 partner:
   used: ""
   url: ""
