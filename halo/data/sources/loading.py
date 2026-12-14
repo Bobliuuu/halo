@@ -5,7 +5,17 @@ import os
 import pickle
 from collections.abc import Mapping
 
-from datasets import Dataset, DatasetDict, concatenate_datasets, load_dataset, load_from_disk
+import pyarrow.parquet as pq
+from datasets import (
+    Dataset,
+    DatasetDict,
+    DatasetInfo,
+    Features,
+    concatenate_datasets,
+    load_dataset,
+    load_from_disk,
+)
+from datasets.table import InMemoryTable
 
 from halo.data.pipeline.coordinated_map import datasets_cache_dir, run_load_rank_first
 from halo.data.pipeline.map_cache_key import stamp_cache_key
@@ -58,8 +68,26 @@ _DEFAULT_DATA_SEED = 42
 _UNDECLARED = object()
 
 
-def load_dataset_from_source(path: str) -> Dataset | DatasetDict:
-    """S3 URI, Hub (``id:config`` suffix) or local path, auto-detected."""
+# A local parquet file up to this size is read straight into memory: load_dataset would first rewrite all of it into
+# an Arrow cache file and memory-map that (~0.6 s (unverified) per 0.5 GB), for the same table.
+_IN_MEMORY_PARQUET_BYTES = 1 << 30
+
+
+def _read_parquet_in_memory(path: str) -> DatasetDict:
+    """``load_dataset("parquet", data_files=path)``'s table and features as an in-memory ``train`` split, its
+    fingerprint taken from the file's path, size and modification time (datasets would hash every buffer)."""
+    # Threads decode row groups side by side; over one row group they only add overhead (0.88 s vs 1.34 s (unverified) on the
+    # reference sample).
+    table = pq.read_table(path, memory_map=True, use_threads=pq.ParquetFile(path).num_row_groups > 1)
+    stat = os.stat(path)
+    fingerprint = hashlib.md5(repr((os.path.abspath(path), stat.st_size, stat.st_mtime_ns)).encode()).hexdigest()
+    info = DatasetInfo(features=Features.from_arrow_schema(table.schema))
+    return DatasetDict({"train": Dataset(InMemoryTable(table), info=info, fingerprint=fingerprint)})
+
+
+def load_dataset_from_source(path: str, *, in_memory_parquet: bool = False) -> Dataset | DatasetDict:
+    """S3 URI, Hub (``id:config`` suffix) or local path, auto-detected. ``in_memory_parquet``: a local parquet file
+    up to 1 GiB is read into memory, for a caller whose maps never pickle the rows (a raw-text bake)."""
     source_type, _bucket, key = parse_dataset_source(path)
 
     if source_type == "s3":
@@ -90,6 +118,9 @@ def load_dataset_from_source(path: str) -> Dataset | DatasetDict:
         if is_global_main_process():
             logger.info(f"Loading dataset from local {'file' if builder else 'path'}: {key}")
         try:
+            small = os.path.isfile(key) and os.path.getsize(key) <= _IN_MEMORY_PARQUET_BYTES
+            if in_memory_parquet and builder == "parquet" and small:
+                return _read_parquet_in_memory(key)
             if builder is not None:
                 return load_dataset(builder, data_files=key, keep_in_memory=False)
             return load_from_disk(key, keep_in_memory=False)

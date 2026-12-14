@@ -14,6 +14,7 @@ import pytest
 from datasets import Dataset
 from trl.data_utils import pack_dataset
 
+from halo.data.pipeline import coordinated_map
 from halo.data.pipeline.coordinated_map import _TRL_PACKERS, coordinated_pack
 from halo.data.pipeline.map_cache_key import _RENDER_LIBRARY_VERSIONS, rank_stable_dataset_id, stamp_cache_key
 from halo.data.preprocessed.metadata import _PackingStrategy
@@ -195,6 +196,33 @@ def test_the_pack_runs_exactly_the_strategies_a_bake_accepts():
 def test_an_unknown_strategy_is_refused_by_name(documents):
     with pytest.raises(ValueError, match="best_fit"):
         coordinated_pack(documents, _SEQ_LENGTH, "best_fit")
+
+
+def test_a_bakes_bfd_pack_runs_in_process_and_a_training_pack_through_the_cache(documents, tmp_path, monkeypatch):
+    """The offline bake's opt-in packs TRL's rows in this process and writes no cache file; the default, which a
+    single-process training run takes too, publishes the cache file; with a process group the opt-in does as well."""
+    cache = tmp_path / "cache"
+    reference = _rows(
+        pack_dataset(documents, _SEQ_LENGTH, "bfd", map_kwargs={"keep_in_memory": True}).remove_columns(
+            "attention_mask"
+        )
+    )
+    baked = coordinated_pack(documents, _SEQ_LENGTH, "bfd", num_proc=2, in_process=True)
+    written = os.listdir(cache) if cache.exists() else []
+    assert not any(name.startswith("packed_bfd") for name in written), written
+    assert _rows(baked) == reference
+
+    trained = coordinated_pack(documents, _SEQ_LENGTH, "bfd", num_proc=2)
+    assert any(name.startswith("packed_bfd") for name in os.listdir(cache)), "a training pack wrote no cache file"
+    assert _rows(trained) == reference
+
+    for name in os.listdir(cache):
+        if name.startswith("packed_bfd"):
+            os.remove(cache / name)
+    monkeypatch.setattr(coordinated_map, "packs_in_process", lambda: False)
+    multi = coordinated_pack(documents, _SEQ_LENGTH, "bfd", num_proc=2, in_process=True)
+    assert any(name.startswith("packed_bfd") for name in os.listdir(cache)), "a multi-rank pack wrote no cache file"
+    assert _rows(multi) == reference
 
 
 if __name__ == "__main__":

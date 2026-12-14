@@ -7,6 +7,7 @@ training's, and tokenizer overrides reach ``PreprocessingConfig``."""
 import os
 import re
 import sys
+import threading
 import types
 
 import pytest
@@ -74,7 +75,7 @@ def _stub_main(monkeypatch, tmp_path, output: str, preprocess, overwrite: bool =
     monkeypatch.setattr(prepare_dataset_tool, "PartialState", lambda: types.SimpleNamespace(num_processes=1))
     monkeypatch.setattr(prepare_dataset, "parse_args", lambda: (args, config))
     monkeypatch.setattr(prepare_dataset_tool, "load_tokenizer", lambda config: object())
-    monkeypatch.setattr(prepare_dataset_tool, "load_input_dataset", lambda args: DatasetDict())
+    monkeypatch.setattr(prepare_dataset_tool, "load_input_dataset", lambda args, **_: DatasetDict())
     monkeypatch.setattr(prepare_dataset_tool, "require_declared_columns", lambda *a: None)
     monkeypatch.setattr(prepare_dataset_tool, "preprocess_dataset", preprocess)
     monkeypatch.setattr(
@@ -291,7 +292,7 @@ def test_an_existing_remote_output_is_refused_before_the_input_loads(tmp_path, m
     """Checked after the bake, the refusal would cost the whole bake and remove it."""
     _stub_main(monkeypatch, tmp_path, "s3://bucket/ds", _bake_into, overwrite=False)
     monkeypatch.setattr(prepare_dataset_tool, "S3Client", _fake_s3(existing=True)[0])
-    monkeypatch.setattr(prepare_dataset_tool, "load_input_dataset", lambda args: pytest.fail("the input loaded"))
+    monkeypatch.setattr(prepare_dataset_tool, "load_input_dataset", lambda args, **_: pytest.fail("the input loaded"))
     with pytest.raises(FileExistsError, match="s3://bucket/ds.*--overwrite"):
         prepare_dataset.main()
 
@@ -429,6 +430,49 @@ def test_tokenizer_overrides_reach_the_recorded_config(tmp_path):
 def test_script_uses_the_shared_chat_template_resolver():
     """Asserted on the bound object: a re-implementation keeping the import would satisfy a string check."""
     assert prepare_dataset.load_chat_template is tokenizer_setup.load_chat_template
+
+
+def _fill_metadata(*, dataset, tokenizer_or_processor, config, output_dir):
+    _fill(output_dir)
+    return {
+        "metadata": types.SimpleNamespace(total_train_examples=1, total_test_examples=0, num_shards=1, packed=False)
+    }
+
+
+def test_the_input_loads_while_the_tokenizer_loads(tmp_path, monkeypatch):
+    """The tokenizer load waits for a signal only the input load gives: it returns only if they overlap."""
+    _stub_main(monkeypatch, tmp_path, str(tmp_path / "out"), _fill_metadata)
+    input_started = threading.Event()
+    overlapped = []
+
+    def _load_input(args, **_):
+        input_started.set()
+        return DatasetDict()
+
+    def _load_tokenizer(config):
+        overlapped.append(input_started.wait(timeout=5))
+        return object()
+
+    monkeypatch.setattr(prepare_dataset_tool, "load_input_dataset", _load_input)
+    monkeypatch.setattr(prepare_dataset_tool, "load_tokenizer", _load_tokenizer)
+    prepare_dataset.main()
+    assert overlapped == [True], "the tokenizer load ran before the input load started"
+
+
+def test_a_tokenizer_error_raises_first_when_both_loads_fail(tmp_path, monkeypatch):
+    """As when the loads ran in turn: a bad tokenizer is the error the user sees, not the input's."""
+    _stub_main(monkeypatch, tmp_path, str(tmp_path / "out"), _fill_metadata)
+
+    def _bad_input(args, **_):
+        raise FileNotFoundError("no input")
+
+    def _bad_tokenizer(config):
+        raise OSError("no tokenizer")
+
+    monkeypatch.setattr(prepare_dataset_tool, "load_input_dataset", _bad_input)
+    monkeypatch.setattr(prepare_dataset_tool, "load_tokenizer", _bad_tokenizer)
+    with pytest.raises(OSError, match="no tokenizer"):
+        prepare_dataset.main()
 
 
 if __name__ == "__main__":

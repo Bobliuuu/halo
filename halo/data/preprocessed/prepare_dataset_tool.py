@@ -1,6 +1,7 @@
 """The offline preparation tool's run around the bake, behind ``scripts/before_training/prepare_dataset.py``:
 arguments, input, staging and the publish to a local path, S3 or the Hub."""
 
+import concurrent.futures
 import contextlib
 import hashlib
 import logging
@@ -107,11 +108,12 @@ def load_vlm_processor(config: PreprocessingConfig):
     return processor
 
 
-def load_input_dataset(args: PrepareDatasetArguments) -> DatasetDict:
-    """A DatasetDict with a ``train`` split, its test split cut by ``test_size`` when set."""
+def load_input_dataset(args: PrepareDatasetArguments, *, in_memory_parquet: bool = False) -> DatasetDict:
+    """A DatasetDict with a ``train`` split, its test split cut by ``test_size`` when set; ``in_memory_parquet`` as
+    :func:`load_dataset_from_source` takes it."""
     logger.info(f"Loading dataset from {args.input}")
 
-    dataset = load_dataset_from_source(args.input)
+    dataset = load_dataset_from_source(args.input, in_memory_parquet=in_memory_parquet)
 
     if isinstance(dataset, Dataset):
         if args.test_size:
@@ -344,8 +346,15 @@ def run_dataset_preparation(args: PrepareDatasetArguments, config: Preprocessing
             staged = stage_local_output(destination, args.overwrite)
         else:
             staged = stage_remote_output(output_type, output_key, scratch, args)
-        tokenizer_or_processor = load_vlm_processor(config) if config.is_vlm else load_tokenizer(config)
-        dataset = load_input_dataset(args)
+        # A raw-text bake encodes in this process, so its input need not be memory-mapped for map workers.
+        raw_text = getattr(config, "mode", None) == "text" and not getattr(config, "is_vlm", False)
+        # The input loads on a second thread while this one loads the tokenizer: both mostly run outside the GIL
+        # (the parquet decode, the Rust tokenizer parse), and neither reads the other.
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1, thread_name_prefix="input-load") as loader:
+            input_load = loader.submit(load_input_dataset, args, in_memory_parquet=raw_text)
+            # The tokenizer's error first, as when the loads ran in turn (the with-block waits for the input).
+            tokenizer_or_processor = load_vlm_processor(config) if config.is_vlm else load_tokenizer(config)
+            dataset = input_load.result()
         require_declared_columns(dataset, config, args.input)
         try:
             bake(dataset, tokenizer_or_processor, config, staged, scratch)

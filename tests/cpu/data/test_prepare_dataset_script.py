@@ -47,7 +47,7 @@ prepare_dataset_tool.AutoConfig = types.SimpleNamespace(
 real_load = prepare_dataset_tool.load_input_dataset
 
 
-def _load(args):
+def _load(args, **_):
     print("REACHED_LOAD")
     return real_load(args)
 

@@ -137,6 +137,7 @@ def _tokenize_splits(
                 strategy=config.packing_strategy,
                 split=split,
                 num_proc=resolve_map_num_proc(config.num_proc),
+                in_process=True,
             )
         tokenized[split] = rows
     return tokenized

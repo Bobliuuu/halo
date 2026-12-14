@@ -1,23 +1,31 @@
 """Rank-coordinated dataset map, filter, whole-dataset transform and pack: the load rank runs each operation to a
 deterministic cache file and the others load it back. Set ``HF_DATASETS_CACHE`` to a directory all ranks share."""
 
+import bisect
+import collections
 import contextlib
 import functools
+import gc
+import hashlib
 import inspect
 import logging
 import os
 import shutil
 import types
 import uuid
+import weakref
 from collections.abc import Callable
 from typing import Any
 
 import datasets
+import multiprocess
 import numpy as np
 import pyarrow as pa
 import pyarrow.compute as pc
-from datasets import Dataset, DatasetDict, load_from_disk
+import torch
+from datasets import Dataset, DatasetDict, DatasetInfo, Features, load_from_disk
 from datasets import fingerprint as hf_fingerprint
+from datasets.table import InMemoryTable
 from multiprocess.reduction import ForkingPickler
 from trl.data_utils import _pack_bfd, _pack_wrapped
 
@@ -27,7 +35,7 @@ from halo.data.pipeline.map_cache_key import (
     stamp_cache_key,
     transform_cache_name,
 )
-from halo.data.pipeline.rejected_rows import dataset_total_size, is_valid_example, report_rejected_rows
+from halo.data.pipeline.rejected_rows import dataset_total_size, report_rejected_rows, valid_examples_mask
 from halo.data.sources.dataset_cache import publish_cached_download
 from halo.env import env_int
 from halo.hardware import available_cpu_count
@@ -131,25 +139,39 @@ def reject_self_capturing_fn(func: Callable, num_proc: int | None, operation: st
         )
 
 
-def _load_map_callable(payload: bytes, cache_key: str) -> Callable:
-    """The bare callable a :class:`_PickledOnceCallable` pickled; ``cache_key`` only enters the fingerprint."""
-    return ForkingPickler.loads(payload)
+def _load_map_callable(payload: bytes | None, cache_key: str) -> Callable:
+    """The bare callable a :class:`_PickledOnceCallable` pickled; ``cache_key`` also enters the fingerprint. Without a
+    payload the worker was forked from the process that built the callable and finds it in its inherited memory."""
+    if payload is not None:
+        return ForkingPickler.loads(payload)
+    owner = _forked_callables.get(cache_key)
+    if owner is None:
+        raise RuntimeError(f"map callable {cache_key} is not in this worker's memory: was the pool forked before it?")
+    return owner._fn
+
+
+# The live callables, by cache key, that a forked worker inherits instead of unpickling.
+_forked_callables: weakref.WeakValueDictionary[str, "_PickledOnceCallable"] = weakref.WeakValueDictionary()
 
 
 class _PickledOnceCallable:
     """A multi-worker map callable that pickles itself once: ``datasets`` pickles the callable into each task serially,
-    about a second each for a captured tokenizer. ``cache_key`` rides along so the fingerprint ``datasets`` takes of
-    the bytes, which hold no helper's source, changes with the cache name."""
+    about a second each for a captured tokenizer. Under the fork start method it is not pickled at all: the pool's
+    workers are forked after it is built and take it from the memory they inherit. ``cache_key`` rides along so the
+    fingerprint ``datasets`` takes, which holds no helper's source, changes with the cache name."""
 
     def __init__(self, fn: Callable, fn_kwargs: dict | None, cache_key: str):
         self._fn = functools.partial(fn, **fn_kwargs) if fn_kwargs else fn
         self._cache_key = cache_key
         self._payload: bytes | None = None
+        _forked_callables[cache_key] = self
 
     def __call__(self, *args, **kwargs):
         return self._fn(*args, **kwargs)
 
     def __reduce__(self):
+        if multiprocess.get_start_method() == "fork":
+            return _load_map_callable, (None, self._cache_key)
         if self._payload is None:
             # The pickler the pool's task queue uses, so a worker rebuilds what a per-task pickle would carry.
             self._payload = bytes(ForkingPickler.dumps(self._fn))
@@ -259,6 +281,92 @@ def coordinated_filter(
     return _cached_map_or_filter("filter", dataset, filter_fn, desc, num_proc, filter_kwargs)
 
 
+def _with_format_of(dataset: Dataset | DatasetDict, source: Dataset | DatasetDict) -> Dataset | DatasetDict:
+    if isinstance(dataset, DatasetDict):
+        return DatasetDict({name: _with_format_of(split, source[name]) for name, split in dataset.items()})
+    fmt = source.format
+    return dataset.with_format(
+        fmt["type"], columns=fmt["columns"], output_all_columns=fmt["output_all_columns"], **fmt["format_kwargs"]
+    )
+
+
+def coordinated_drop_rejected(
+    dataset: Dataset | DatasetDict,
+    filter_field: str = "input_ids",
+    desc: str | None = None,
+    num_proc: int = DATASET_NUM_PROC,
+) -> Dataset | DatasetDict:
+    """COLLECTIVE: :func:`coordinated_filter` keeping the rows :func:`is_valid_example` accepts, judged an Arrow batch
+    at a time (:func:`valid_examples_mask`), so a tokenized split is never decoded into Python lists to be filtered.
+    The result keeps the input's format."""
+    filtered = coordinated_filter(
+        dataset.with_format("arrow"),
+        functools.partial(valid_examples_mask, filter_field=filter_field),
+        desc=desc,
+        num_proc=num_proc,
+        batched=True,
+    )
+    return _with_format_of(filtered, dataset)
+
+
+# Row ranges per worker in :func:`coordinated_weighted_map`: enough that one range's weight error is small, few enough
+# that each range's batch stays large.
+_RANGES_PER_WORKER = 8
+
+
+def _map_row_ranges(ranges: pa.Table, rows: Dataset, batch_fn: Callable) -> pa.Table:
+    """``batch_fn`` over each ``[start, stop)`` row range of ``rows``, the tables in range order."""
+    bounds = zip(ranges.column("start").to_pylist(), ranges.column("stop").to_pylist(), strict=True)
+    return pa.concat_tables([batch_fn(rows[start:stop]) for start, stop in bounds])
+
+
+def coordinated_weighted_map(
+    dataset: Dataset,
+    batch_fn: Callable[[dict[str, list]], pa.Table],
+    weights: np.ndarray,
+    desc: str | None = None,
+    num_proc: int = DATASET_NUM_PROC,
+    cache_key_extras: dict | None = None,
+) -> Dataset:
+    """COLLECTIVE: ``dataset.map(batch_fn, batched=True)`` into a deterministic cache file, its workers handed
+    contiguous row ranges of about equal total ``weights`` (per row) instead of equal row counts, since the map waits
+    for its slowest worker. The rows stay in source order, with no indices mapping, in the input's format;
+    ``batch_fn`` returns an Arrow table, as many rows as it keeps, and the input's columns do not carry over."""
+    cache_file_name = map_cache_file_name(
+        "map",
+        batch_fn,
+        dataset,
+        desc,
+        {"batched": True, "weighted_row_ranges": True},
+        cache_key_extras=cache_key_extras,
+    )
+    num_ranges = max(1, min(len(dataset), num_proc * _RANGES_PER_WORKER))
+    cumulative = np.cumsum(weights, dtype=np.float64)
+    targets = cumulative[-1] * np.arange(1, num_ranges) / num_ranges if len(cumulative) else []
+    bounds = np.unique(np.concatenate(([0], np.searchsorted(cumulative, targets, side="right"), [len(dataset)])))
+    ranges = Dataset.from_dict({"start": bounds[:-1].tolist(), "stop": bounds[1:].tolist()})
+    num_proc = max(1, min(num_proc, len(ranges)))  # no idle worker
+    fn = functools.partial(_map_row_ranges, rows=dataset, batch_fn=batch_fn)
+    if _maps_in_workers(num_proc):
+        fn = _PickledOnceCallable(fn, None, cache_file_name)
+
+    def map_ranges(**operation_kwargs) -> Dataset:
+        return ranges.with_format("arrow").map(
+            fn, batched=True, batch_size=1, remove_columns=["start", "stop"], desc=desc, **operation_kwargs
+        )
+
+    mapped = coordinated_dataset_operation(
+        map_ranges,
+        dataset=dataset,
+        operation_name=f"map operation ({desc})" if desc else "map operation",
+        num_proc=num_proc,
+        cache_file_name=cache_file_name,
+    )
+    # The work items were read as Arrow; the rows leave in the input's format type, as a map's would (its columns are
+    # the input's, gone here).
+    return mapped.with_format(dataset.format["type"], **dataset.format["format_kwargs"])
+
+
 def _run_or_record(work: Callable[[], Any], label: str) -> tuple[Any, BaseException | None]:
     """``(result, failure)``, any ``BaseException`` recorded: a rank-local raise would strand the peers in the join
     that follows, which raises it on every rank."""
@@ -293,6 +401,16 @@ def run_load_rank_first(work: Callable[[], Any], operation_name: str) -> Any:
     return result
 
 
+def _with_frozen_heap(work: Callable[[], Any]) -> Any:
+    """``work()`` with the parent's objects moved to the collector's permanent generation while it forks its map
+    workers, so a worker's garbage collection never walks (and copies on write) the parent's pages."""
+    gc.freeze()
+    try:
+        return work()
+    finally:
+        gc.unfreeze()
+
+
 def coordinated_dataset_operation(
     operation_fn: Callable,
     dataset: Dataset | DatasetDict,
@@ -319,7 +437,8 @@ def coordinated_dataset_operation(
     else:
         operation_kwargs["cache_file_name"] = os.path.join(cache_dir, cache_file_name)
 
-    result = run_load_rank_first(functools.partial(operation_fn, **operation_kwargs), operation_name)
+    run = functools.partial(run_load_rank_first, functools.partial(operation_fn, **operation_kwargs), operation_name)
+    result = _with_frozen_heap(run) if effective_num_proc else run()
 
     # HF's _fingerprint/cache_files diverge between writer and loader ranks, so stamp a rank-stable key.
     if isinstance(dataset, DatasetDict):
@@ -412,11 +531,8 @@ def coordinated_map_and_filter(
         cache_key_extras=cache_key_extras,
     )
 
-    filtered = coordinated_filter(
-        processed,
-        functools.partial(is_valid_example, filter_field=filter_field),
-        desc=f"filtering rejected {filter_field}",
-        num_proc=num_proc,
+    filtered = coordinated_drop_rejected(
+        processed, filter_field, desc=f"filtering rejected {filter_field}", num_proc=num_proc
     )
 
     report_rejected_rows(original_size, dataset_total_size(filtered), f"processing (checked via {filter_field})")
@@ -430,12 +546,95 @@ def _pack_batches(batch_starts: pa.Table, rows: Dataset, seq_length: int, strate
     return pa.concat_tables([packer(rows[start : start + _PACK_BATCH_ROWS], seq_length) for start in starts])
 
 
+def packs_in_process() -> bool:
+    """Whether a bfd pack runs in this process: no process group, so no other rank reads its cache file."""
+    return not (torch.distributed.is_available() and torch.distributed.is_initialized())
+
+
+def _bfd_bins(lengths: np.ndarray, seq_length: int) -> list[list]:
+    """TRL's ``_pack_bfd`` binning of one batch: rows by length descending (ties by position), each into the bin with
+    the smallest free space that holds it (the oldest such bin first), else a new bin. A sorted list of the free spaces
+    replaces TRL's segment tree; the choices are the same. Returns ``[row ids, total length]`` per bin, in TRL's order."""
+    spaces = [seq_length]
+    by_space: dict[int, collections.deque] = {}
+    bins: list[list] = []
+    for row in np.argsort(-lengths, kind="stable").tolist():
+        length = int(lengths[row])
+        space = spaces[bisect.bisect_left(spaces, length)]
+        if space < seq_length:
+            waiting = by_space[space]
+            target = waiting.popleft()
+            if not waiting:
+                del by_space[space]
+                spaces.pop(bisect.bisect_left(spaces, space))
+        else:
+            target = [[], 0]
+            bins.append(target)
+        target[0].append(row)
+        target[1] += length
+        left = space - length
+        waiting = by_space.get(left)
+        if waiting is None:
+            waiting = by_space[left] = collections.deque()
+            if left > 0:
+                bisect.insort(spaces, left)
+        waiting.append(target)
+    return bins
+
+
+def _pack_bfd_in_process(documents: Dataset, seq_length: int) -> pa.Table:
+    """The rows :func:`coordinated_pack` gives for ``bfd`` (TRL's per-batch ``_pack_bfd`` over each
+    ``_PACK_BATCH_ROWS``-row batch, truncating), computed in this process with one gather per column."""
+    table = documents.with_format("arrow")[:]
+    columns = [table.column(name).combine_chunks() for name in table.column_names]
+    lengths = pc.list_value_length(columns[0]).to_numpy(zero_copy_only=False)
+    order: list[int] = []
+    bin_lengths: list[int] = []
+    bin_sizes: list[int] = []
+    for start in range(0, len(lengths), _PACK_BATCH_ROWS):
+        batch = lengths[start : start + _PACK_BATCH_ROWS]
+        rows = np.flatnonzero(batch > 0)
+        for members, total in _bfd_bins(np.minimum(batch[rows], seq_length), seq_length):
+            order.extend((start + rows[members]).tolist())
+            bin_lengths.append(total)
+            bin_sizes.append(len(members))
+    order_array = np.asarray(order, np.int64)
+    kept_lengths = np.minimum(lengths[order_array], seq_length)
+    bin_offsets = np.concatenate(([0], np.cumsum(bin_lengths)))
+    packed = {}
+    for name, column in zip(table.column_names, columns, strict=True):
+        # One copy that truncates and gathers: each document's first kept_lengths values, in bin order. Arrow's
+        # list_slice + take copied the column twice and ran ~7x slower (unverified).
+        offsets = column.offsets.to_numpy(zero_copy_only=False)[order_array]
+        values = column.values.to_numpy(zero_copy_only=False)
+        gathered = (
+            np.concatenate(
+                [
+                    values[start : start + size]
+                    for start, size in zip(offsets.tolist(), kept_lengths.tolist(), strict=True)
+                ]
+            )
+            if len(order_array)
+            else values[:0]
+        )
+        packed[name] = type(column).from_arrays(
+            pa.array(bin_offsets.astype(column.offsets.type.to_pandas_dtype())),
+            pa.array(gathered, type=column.type.value_type),
+        )
+    packed["seq_lengths"] = pa.ListArray.from_arrays(
+        pa.array(np.concatenate(([0], np.cumsum(bin_sizes))), pa.int32()), pa.array(kept_lengths.astype(np.int32))
+    )
+    return pa.table(packed)
+
+
 def coordinated_pack(
     dataset: Dataset,
     seq_length: int,
     strategy: str = "bfd",
     split: str = "train",
     num_proc: int = DATASET_NUM_PROC,
+    *,
+    in_process: bool = False,
 ) -> Dataset:
     """COLLECTIVE: TRL's ``pack_dataset`` into a deterministic cache file the other ranks reuse. Workers pack whole
     batches, so rows match TRL's single-process pack at any worker count. The packed rows carry no ``attention_mask``:
@@ -463,9 +662,24 @@ def coordinated_pack(
             pack, batched=True, batch_size=1, remove_columns=["batch_start"], desc=operation_name, **operation_kwargs
         )
 
-    packed = coordinated_dataset_operation(
-        pack_rows, dataset=dataset, operation_name=operation_name, num_proc=num_proc, cache_file_name=cache_file_name
-    )
+    # ``in_process``: an offline bake's opt-in. It holds the packed split in memory and writes no cache file, which a
+    # training run (scripts/training/sft.py) keeps: its pack is reused across relaunches and can exceed RAM.
+    if in_process and strategy == "bfd" and len(dataset) and packs_in_process():
+        # One process, no cache file: the cache file is the cross-rank transport, and the binning is ~0.3 s (unverified) of Python.
+        table = _pack_bfd_in_process(documents, seq_length)
+        packed = Dataset(
+            InMemoryTable(table),
+            info=DatasetInfo(features=Features.from_arrow_schema(table.schema)),
+            fingerprint=hashlib.md5(cache_file_name.encode()).hexdigest(),
+        )
+    else:
+        packed = coordinated_dataset_operation(
+            pack_rows,
+            dataset=dataset,
+            operation_name=operation_name,
+            num_proc=num_proc,
+            cache_file_name=cache_file_name,
+        )
     # TRL's own restore: the input's format, its format columns joined by the ones the packer added.
     source_format = documents.format
     added = [name for name in packed.column_names if name not in documents.column_names]

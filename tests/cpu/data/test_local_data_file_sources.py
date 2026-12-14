@@ -4,8 +4,9 @@
 import json
 
 import pytest
-from datasets import Dataset
+from datasets import Dataset, load_dataset
 
+from halo.data.sources import loading
 from halo.data.sources.loading import load_dataset_from_source
 from halo.data.sources.paths import parse_dataset_source
 
@@ -54,6 +55,25 @@ def test_a_missing_data_file_raises_a_named_error(tmp_path):
     """Fail loud and say which forms are legal: a silent empty dataset trains on nothing."""
     with pytest.raises(FileNotFoundError, match="save_to_disk"):
         load_dataset_from_source(str(tmp_path / "absent.jsonl"))
+
+
+def test_a_small_parquet_file_loads_in_memory_as_load_dataset_reads_it(tmp_path, monkeypatch):
+    """Asked for, the in-memory read gives load_dataset's split, rows and features, without its Arrow cache file; above
+    the size cap, or by default, the file goes through load_dataset."""
+    monkeypatch.setenv("HF_DATASETS_CACHE", str(tmp_path / "cache"))
+    path = tmp_path / "samples.parquet"
+    Dataset.from_list(ROWS).to_parquet(str(path))
+    reference = load_dataset("parquet", data_files=str(path), cache_dir=str(tmp_path / "reference"))
+
+    assert load_dataset_from_source(str(path))["train"].cache_files
+    loaded = load_dataset_from_source(str(path), in_memory_parquet=True)
+    assert list(loaded) == list(reference) == ["train"]
+    assert loaded["train"].features == reference["train"].features
+    assert loaded["train"][:] == reference["train"][:]
+    assert not loaded["train"].cache_files, loaded["train"].cache_files
+
+    monkeypatch.setattr(loading, "_IN_MEMORY_PARQUET_BYTES", 0)
+    assert load_dataset_from_source(str(path), in_memory_parquet=True)["train"].cache_files
 
 
 if __name__ == "__main__":
