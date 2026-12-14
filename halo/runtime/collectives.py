@@ -17,6 +17,9 @@ from halo.runtime.ranks import has_process_group, is_multi_rank_run
 _NCCL_UNSUPPORTED_DTYPES = (torch.int16, torch.uint16)
 # Per-round bytes :func:`gather_on_rank0` holds on each rank's collective device; a larger gather takes more rounds.
 _GATHER_WINDOW_BYTES = 64 * 1024 * 1024
+# The largest result :func:`gather_cat_to_rank` all-gathers whole: each rank's bytes land straight in ``dst``'s result
+# over the ring, with no zeroed window and no reduction, for a scratch of the result's size on every other rank.
+_WHOLE_GATHER_BYTES = 2 * 1024 * 1024 * 1024
 
 _Combined = TypeVar("_Combined")
 
@@ -197,11 +200,13 @@ def gather_cat_to_rank(
     tensor: torch.Tensor, group: dist.ProcessGroup | None, world_size: int, *, dst: int, receive: bool = True
 ) -> torch.Tensor | None:
     """COLLECTIVE over ``group``, which must hold global rank ``dst``: every rank's equal-shaped ``tensor`` concatenated
-    along dim 0 in group-rank order, on ``dst`` only (None elsewhere, and on ``dst`` without ``receive``). Like
-    :func:`gather_on_rank0` it SUM-reduces windows of the bytes over the communicator's existing ring, each rank
-    contributing zeros outside its own span, so the result is bit exact and no rank but ``dst`` holds more than a window.
-    ``dst`` allocates its result before the collective, so a raise out of it means it never entered and a caller can
-    free memory and call again with ``receive=False`` in step with its peers, which discards the result."""
+    along dim 0 in group-rank order, on ``dst`` only (None elsewhere, and on ``dst`` without ``receive``). A result up
+    to :data:`_WHOLE_GATHER_BYTES` is one ``all_gather_into_tensor`` into ``dst``'s result, the others into a scratch of
+    its size. A larger one, like :func:`gather_on_rank0`, SUM-reduces windows of the bytes over the communicator's
+    existing ring, each rank contributing zeros outside its own span, so no rank but ``dst`` holds more than a window.
+    Either is bit exact, and every rank picks the same one from the sizes alone. ``dst`` allocates its result before
+    the collective, so a raise out of it means it never entered and a caller can free memory and call again with
+    ``receive=False`` in step with its peers, which discards the result."""
     if world_size <= 1:
         return tensor
     tensor = tensor.contiguous()
@@ -215,7 +220,11 @@ def gather_cat_to_rank(
             (tensor.shape[0] * world_size, *tensor.shape[1:]), dtype=tensor.dtype, device=tensor.device
         )
         wire = result.view(-1).view(torch.uint8)
-    else:
+    if total <= _WHOLE_GATHER_BYTES:
+        landing = wire if result is not None else torch.empty(total, dtype=torch.uint8, device=tensor.device)
+        dist.all_gather_into_tensor(landing, sends, group=group)
+        return result
+    if result is None:
         scratch = torch.empty(min(total, _GATHER_WINDOW_BYTES), dtype=torch.uint8, device=tensor.device)
     for _ in _gather_windows(
         sends,

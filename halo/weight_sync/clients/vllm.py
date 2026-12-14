@@ -3,6 +3,7 @@ packed broadcasts into a layerwise reload. The vllm package is never imported.""
 
 import logging
 import re
+import time
 from collections.abc import Callable, Iterable
 from functools import partial
 from typing import NoReturn
@@ -64,6 +65,15 @@ class VLLMWeightSyncClient(WeightSyncClientBase):
     GROUP_HOST_ENV = "VLLM_GROUP_HOST"
     REPORTS_INSTANCE_ID = True
     CHUNK_STAGER = PackedChunkStager
+    # The worker runs /update_weights calls one at a time; a call whose broadcast retired is already running there.
+    PIPELINES_CHUNKS = True
+    # The identity read, pause and session open (~50 ms on B200) run beside the first expert gathers.
+    OPENS_EARLY = True
+    # The packing and the broadcast are ordered after the snapshot copies on the device (the staged chunk's event).
+    SYNCS_EVERY_CHUNK = False
+    SENDS_ON_THREAD = True
+    # Seconds spent queueing broadcasts, whose stream waits block on the engine's receive (profiling only).
+    send_s = 0.0
     PAUSE_ENDPOINT = "/pause"
     # mode=keep resumes in-flight generations under the new weights (the staleness the IS ratio corrects);
     # vLLM's default abort returns each as a fragment with an ordinary stop reason.
@@ -360,7 +370,7 @@ class VLLMWeightSyncClient(WeightSyncClientBase):
 
     def declare_chunk(self, chunk: list[tuple[str, torch.Tensor]], final: bool) -> AsyncCall:
         """``final`` is unused, as this engine closes with its own ``/finish_weight_update``. vLLM replies once it has
-        received the chunk, so the RPC is bounded by the chunk's own deadline."""
+        received and loaded the chunk, so the RPC is bounded by the chunk's own deadline."""
         names, dtype_names, shapes = describe_chunk(chunk)
         return self._start_collective_rpc(
             "/update_weights",
@@ -369,8 +379,19 @@ class VLLMWeightSyncClient(WeightSyncClientBase):
         )
 
     def send_staged(self, staged: StagedChunk) -> None:
+        started = time.perf_counter()
         broadcast_packed(staged.wire, group=self._transport, streams=self._packed_streams, ready=staged.ready)
+        self.send_s += time.perf_counter() - started
         logger.debug(f"Streamed {len(staged.wire)} packed buffers to vLLM")
+
+    def record_chunk_sent(self) -> list[torch.cuda.Event]:
+        """One event per pack stream, recorded after the broadcasts queued on it."""
+        events = []
+        for stream in self._packed_streams or ():
+            event = torch.cuda.Event()
+            event.record(stream)
+            events.append(event)
+        return events
 
     def _fail_chunk(self, error: Exception, declared: AsyncCall) -> NoReturn:
         self._raise_if_server_failed(error, declared)

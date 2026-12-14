@@ -4,13 +4,17 @@ and the dense shards, and the forwarding rank streams them under hub names, PEFT
 from __future__ import annotations
 
 import logging
+import math
+import time
 from collections import deque
 from collections.abc import Iterable, Iterator
 from functools import partial
 from typing import Protocol
 
 import torch
+import torch.distributed as dist
 from accelerate.utils import is_peft_model
+from torch.distributed.tensor import DTensor, Shard
 from transformers.core_model_loading import rename_source_key
 
 from halo.checkpoint.hub_layout import export_conversions, reversed_export_transforms, revert_conversions
@@ -496,6 +500,12 @@ def _send_ep_expert_weights(
     layers = list(ep_layers.items())
     stream = collective_side_stream() if ahead else None
     issued: deque = deque()
+    # The gathers read the expert params alone, which nothing on the caller's stream writes during the push, so they
+    # wait for the work queued before it, not for each layer's forwarding.
+    begun = None
+    if stream is not None:
+        begun = torch.cuda.Event()
+        begun.record()
 
     def issue(index: int) -> None:
         # Only the forwarding rank needs the assembled layer, and only while it can still send it.
@@ -508,6 +518,8 @@ def _send_ep_expert_weights(
             retain=retain,
             dst=forwarding_rank,
             stream=stream,
+            # Only with a side stream, the one case it orders.
+            **({"after": begun} if begun is not None else {}),
         )
         # Guarded only where it retains: elsewhere a raise is a group-wide failure, not this rank's own.
         issued.append(guard.run(gather) if retain else gather())
@@ -542,24 +554,87 @@ def _send_engine_loaded_buffers(ep_layers: dict[str, EPMoELayerBase], forwarder:
                 forwarder.send(f"{layer_name}.{attr}", data)
 
 
+# The most a batch of dense shards gathers in one collective; the gathered batch and its padded copy are alive together.
+_DENSE_BATCH_BYTES = 256 << 20
+
+
+def _batchable_shard(data: torch.Tensor) -> bool:
+    """An FSDP2 shard of dim 0 on a 1-D mesh, the layout :func:`_gather_batch` rebuilds by ``torch.chunk``."""
+    return (
+        isinstance(data, DTensor)
+        and data.device_mesh.ndim == 1
+        and tuple(data.placements) == (Shard(0),)
+        and data.ndim > 0
+    )
+
+
+def _gather_batch(batch: list[tuple[str, DTensor]]) -> Iterator[tuple[str, torch.Tensor]]:
+    """COLLECTIVE. The full tensors of ``batch`` (one dtype, one mesh) from one all-gather: each rank's shard is padded
+    to its ``torch.chunk`` size, so rank r's rows of every tensor sit at one offset in rank r's slot."""
+    mesh = batch[0][1].device_mesh
+    world = mesh.size()
+    layout = []
+    offset = 0
+    for name, data in batch:
+        rows = data.shape[0]
+        chunk = -(-rows // world)
+        width = math.prod(data.shape[1:])
+        layout.append((name, data, chunk, width, offset))
+        offset += chunk * width
+    local = batch[0][1].to_local()
+    send = torch.zeros(offset, dtype=local.dtype, device=local.device)
+    for _, data, _chunk, _width, start in layout:
+        shard = data.to_local().reshape(-1)
+        send[start : start + shard.numel()].copy_(shard)
+    gathered = torch.empty(world * offset, dtype=send.dtype, device=send.device)
+    dist.all_gather_into_tensor(gathered, send, group=mesh.get_group())
+    slots = gathered.view(world, offset)
+    for name, data, chunk, width, start in layout:
+        full = slots[:, start : start + chunk * width].reshape(world * chunk, *data.shape[1:])[: data.shape[0]]
+        yield name, full.contiguous()
+
+
+def _iter_dense_full(
+    model: torch.nn.Module, ep_layers: dict[str, EPMoELayerBase], folds: LoraFolds, folded: set[int]
+) -> Iterator[tuple[str, torch.Tensor]]:
+    """COLLECTIVE. Every dense param's full tensor in param order: consecutive plain FSDP shards of one dtype gathered
+    in batches of :data:`_DENSE_BATCH_BYTES` (one collective each, not one per param), anything else (a PEFT fold, TP,
+    a replicated or plain tensor) one ``full_tensor()`` at a time."""
+    batch: list[tuple[str, DTensor]] = []
+    batch_bytes = 0
+    for name, param in _dense_params(model, ep_layers):
+        data = param.data
+        if id(param) in folds or not _batchable_shard(data):
+            yield from _gather_batch(batch) if batch else ()
+            batch, batch_bytes = [], 0
+            if id(param) in folds:
+                folded.add(id(param))
+            yield name, materialize_dtensor(lora_folded_data(param, folds))
+            continue
+        same = not batch or (data.dtype == batch[0][1].dtype and data.device_mesh == batch[0][1].device_mesh)
+        if not same or batch_bytes + data.nbytes > _DENSE_BATCH_BYTES:
+            yield from _gather_batch(batch) if batch else ()
+            batch, batch_bytes = [], 0
+        batch.append((name, data))
+        batch_bytes += data.nbytes
+    yield from _gather_batch(batch) if batch else ()
+
+
 def _send_dense_weights(
     model: torch.nn.Module,
     ep_layers: dict[str, EPMoELayerBase],
     forwarder: _HubForwarder | None,
     folds: LoraFolds,
 ) -> None:
-    """COLLECTIVE. One ``full_tensor()`` over FSDP2 DP and TP, the hand-sliced TP shards through their own drain;
-    refuses a PEFT fold target the push did not send."""
+    """COLLECTIVE. FSDP2 shards gathered in batches, other params by one ``full_tensor()`` over DP and TP, the
+    hand-sliced TP shards through their own drain; refuses a PEFT fold target the push did not send."""
     folded: set[int] = set()
     # Stream gather→send→drop (a dict = full dense copy/rank: OOM at 70B+); param order keeps collectives in step.
-    for name, param in _dense_params(model, ep_layers):
-        if id(param) in folds:
-            folded.add(id(param))
-        data = materialize_dtensor(lora_folded_data(param, folds))
+    for name, data in _iter_dense_full(model, ep_layers, folds, folded):
         if forwarder is not None:
-            # An unfolded param aliases the live weight; the client snapshots it, so no clone.
+            # An unfolded replicated param aliases the live weight; the client snapshots it, so no clone.
             forwarder.send(name, data)
-        # Dropped before the next gather, so two full tensors are never alive at once.
+        # Dropped before the next gather, so at most one batch of full tensors is alive at once.
         del data
     _reject_unpushed_folds(model, folds, folded)
 
@@ -595,9 +670,19 @@ def gather_and_send_weights(
     )
     # Out of place, not PEFT's merge/unmerge, whose bf16 unmerge misses the frozen base by a rounding step.
     folds = lora_fold_targets(model) if fold_adapters else {}
+    marks = [("start", time.perf_counter())]
     _send_ep_expert_weights(ep_layers, forwarder, guard)
+    marks.append(("experts", time.perf_counter()))
     _send_engine_loaded_buffers(ep_layers, forwarder, getattr(base_transformers_model(model), "config", None))
     _send_dense_weights(model, ep_layers, forwarder, folds)
+    marks.append(("dense", time.perf_counter()))
+    if env_flag("HALO_WEIGHT_SYNC_PHASE_LOG"):
+        logger.info(
+            "Weight push phases: "
+            + ", ".join(
+                f"{name} {end - begin:.3f}s" for (_, begin), (name, end) in zip(marks, marks[1:], strict=False)
+            )
+        )
     guard.reject()
 
 
@@ -645,7 +730,10 @@ def sync_weights_to_client(
         raise
     # After every gather, so no peer waits in a collective, but a peer must not roll out against a paused engine.
     if sender is not None:
+        started = time.perf_counter()
         flush.run(partial(_finish_and_close, sender))
+        if env_flag("HALO_WEIGHT_SYNC_PHASE_LOG"):
+            logger.info(f"Weight push close (tail, replies, finish, resume): {time.perf_counter() - started:.3f}s")
     flush.reject()
 
 
@@ -663,8 +751,11 @@ def sync_trainer_weights(
         log_cuda_memory("weight-sync pre")
 
     # Every rank waits for the push to land, and a raise must not skip the barrier the peers block in.
+    started = time.perf_counter()
     with barrier_on_exit(f"Weight sync at step {trainer.state.global_step}"):
         sync_weights_to_client(model, client, is_main, is_tp_main, fold_adapters=fold_adapters, precision=precision)
+    if env_flag("HALO_WEIGHT_SYNC_PHASE_LOG"):
+        logger.info(f"Weight push total with the barrier: {time.perf_counter() - started:.3f}s")
 
     if log_memory:
         log_cuda_memory("weight-sync post")

@@ -1,13 +1,24 @@
 """One weight update streamed to rollout servers, shared by a single server's client and by a group of servers: the chunk
 buffer and the open, send and close of an update, over the engine steps a subclass supplies."""
 
+import contextlib
 import logging
+import queue
+import threading
+import time
 from abc import ABC, abstractmethod
 from collections.abc import Iterable
 
 import torch
 
+from halo.env import env_flag
 from halo.weight_sync.chunking import declared_co_load_groups, split_co_loaded
+from halo.weight_sync.clients.server_calls import AsyncCall
+
+# Bounds an early open's join: its own requests carry their timeouts, this only stops a wedged thread holding a push.
+_OPEN_TIMEOUT_S = 600.0
+# How often a hand-off to a busy sender thread checks that the thread is still sending.
+_HAND_OFF_POLL_S = 0.05
 
 logger = logging.getLogger(__name__)
 
@@ -21,6 +32,15 @@ class UpdateStream(ABC):
     BACKEND_NAME: str
     # Per-module parameter suffixes the engine's loader takes only together, so they ride one chunk.
     CO_LOADED_PARAM_GROUPS: tuple[tuple[str, ...], ...] = ()
+    # Open the engine's update on a thread when a push is scoped, beside its first gathers, instead of at its first
+    # chunk. The first chunk, the close and an abort join the open first.
+    OPENS_EARLY = False
+    # Wait on the host for each chunk's snapshot copies. Only the first chunk must, so a sticky CUDA error surfaces
+    # before the engine is quiesced; a stream that packs after the copies on the device skips it once the update is open.
+    SYNCS_EVERY_CHUNK = True
+    # Hand each chunk to a sender thread (open join, declare, pack, broadcast) so the gather loop only enqueues; one
+    # chunk waits in the hand-off at most. Its failure is raised at the next flush or the close.
+    SENDS_ON_THREAD = False
 
     def __init__(self) -> None:
         # Set once an interrupted sync left the engine unservable; every later sync is refused with it.
@@ -71,8 +91,25 @@ class UpdateStream(ABC):
         return self._chunks_sent == 0
 
     def scope_co_load_groups(self, module_names: Iterable[str]) -> None:
-        """Narrow the co-load groups to the members the pushed model's modules declare."""
+        """Narrow the co-load groups to the members the pushed model's modules declare; a push starts here, so an
+        :attr:`OPENS_EARLY` stream starts opening its update."""
         self._co_load_groups = declared_co_load_groups(self.CO_LOADED_PARAM_GROUPS, module_names)
+        self.open_early()
+
+    def open_early(self) -> None:
+        """Start opening the engine's update on a thread, for an :attr:`OPENS_EARLY` stream with no update open or
+        opening: a trainer whose engine is idle until the next push calls it as soon as the weights start to change."""
+        if self.OPENS_EARLY and not self._update_open and self._opening is None and self._unusable_reason is None:
+            self._chunks_sent = 0
+            self._opening = AsyncCall(self._start_engine_update, name="weight update open")
+
+    def _settle_opening(self) -> None:
+        """Join an early open: the update is open once it returned, and its failure is raised as the open's own."""
+        opening, self._opening = self._opening, None
+        if opening is None:
+            return
+        opening.wait(timeout=_OPEN_TIMEOUT_S)
+        self._update_open = True
 
     def buffer_param(self, name: str, snapshot: torch.Tensor) -> None:
         """Buffer a snapshot by reference for the next chunk; a pool shares it across streams, read-only."""
@@ -100,16 +137,74 @@ class UpdateStream(ABC):
         chunk, held = split_co_loaded(self._param_buffer, self._co_load_groups)
         if not chunk:
             return
-        # Completed before the quiesce, so a sticky CUDA error here leaves the engine serving.
-        self.complete_snapshots()
-        self._open_update()
-        self._transmit_chunk(chunk)
+        if self._sends_on_thread():
+            self._hand_off(chunk)
+            self._param_buffer = held
+            self._buffered_bytes = sum(snapshot.nbytes for _, snapshot in held)
+            return
+        self._send_chunk_now(chunk)
         # Dropped only once on the wire, as a replayable failed chunk is re-sent by the reconnect path.
         self._param_buffer = held
         self._buffered_bytes = sum(snapshot.nbytes for _, snapshot in held)
 
+    def _sends_on_thread(self) -> bool:
+        return self.SENDS_ON_THREAD
+
+    def _send_chunk_now(self, chunk: list[tuple[str, torch.Tensor]]) -> None:
+        # Completed before the quiesce, so a sticky CUDA error here leaves the engine serving. Once the update is open,
+        # a stream that orders its packing after the copies skips the host wait.
+        if self.SYNCS_EVERY_CHUNK or not self._update_open:
+            self.complete_snapshots()
+        self._open_update()
+        self._transmit_chunk(chunk)
+
+    def _hand_off(self, chunk: list[tuple[str, torch.Tensor]]) -> None:
+        """Queue ``chunk`` for the sender thread, started at the first chunk of a push; raises its failure."""
+        if self._sender is None:
+            device = chunk[0][1].device
+            self._sender = threading.Thread(
+                target=self._send_loop, args=(device,), name="weight-sync sender", daemon=True
+            )
+            self._sender.start()
+        self._put(chunk)
+
+    def _put(self, item) -> None:
+        while True:
+            if self._send_error is not None:
+                raise self._send_error
+            if not self._sender.is_alive():
+                raise RuntimeError("the weight-sync sender thread stopped without a reported failure")
+            try:
+                self._outbox.put(item, timeout=_HAND_OFF_POLL_S)
+                return
+            except queue.Full:
+                continue
+
+    def _send_loop(self, device: torch.device) -> None:
+        if device.type == "cuda":
+            torch.cuda.set_device(device)
+        while (chunk := self._outbox.get()) is not None:
+            try:
+                self._send_chunk_now(chunk)
+            except BaseException as e:
+                self._send_error = e
+                return
+
+    def _join_sender(self, *, raise_failure: bool) -> None:
+        """Wait until every handed-off chunk went out and stop the thread; the next push starts its own."""
+        if self._sender is not None:
+            with contextlib.suppress(BaseException):  # it stopped on a failure, raised below
+                self._put(None)
+            self._sender.join(_OPEN_TIMEOUT_S)
+            self._sender, self._outbox = None, queue.Queue(maxsize=1)
+        error, self._send_error = self._send_error, None
+        if error is not None and raise_failure:
+            raise error
+
     def finish_weight_update(self) -> None:
         """Send the tail chunk, close the update and resume the engine(s); no-op if nothing was buffered."""
+        self._join_sender(raise_failure=True)
+        self._settle_opening()
         if not self._param_buffer and not self._update_open:
             return
         # A group still incomplete at the tail never completes, and the engine drops a lone half silently.
@@ -134,15 +229,25 @@ class UpdateStream(ABC):
         # Non-zero means the engine is partly rewritten.
         self._chunks_sent = 0
         self._snapshot_event: torch.cuda.Event | None = None
+        # An early open still running, see :attr:`OPENS_EARLY`.
+        self._opening: AsyncCall | None = None
+        # The sender thread of :attr:`SENDS_ON_THREAD`, its one-chunk hand-off and the failure it stopped on.
+        self._sender: threading.Thread | None = None
+        self._outbox: queue.Queue = queue.Queue(maxsize=1)
+        self._send_error: BaseException | None = None
 
     def _open_update(self) -> None:
+        self._settle_opening()
         if self._update_open:
             return
         if self._unusable_reason is not None:
             raise RuntimeError(self._unusable_reason)
         # Before the engine is touched, so a failure to open leaves the sync replayable.
         self._chunks_sent = 0
+        started = time.perf_counter()
         self._start_engine_update()
+        if env_flag("HALO_WEIGHT_SYNC_PHASE_LOG"):
+            logger.info(f"Weight push open (identity, pause, session): {time.perf_counter() - started:.3f}s")
         self._update_open = True
 
     def _transmit_chunk(self, chunk: list[tuple[str, torch.Tensor]], final: bool = False) -> None:

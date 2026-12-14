@@ -4,6 +4,7 @@ The trainer joins as rank 0 and streams the gathered parameters in byte-bounded 
 import atexit
 import logging
 import socket
+import sys
 import time
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -18,8 +19,13 @@ import urllib3
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
-from halo.env import env_positive_float
-from halo.weight_sync.chunking import WEIGHT_SYNC_CHUNK_BYTES, resolve_sync_device, snapshot_to_sync_device
+from halo.env import env_positive_float, env_positive_int
+from halo.weight_sync.chunking import (
+    PIPELINED_CHUNK_BYTES,
+    WEIGHT_SYNC_CHUNK_BYTES,
+    resolve_sync_device,
+    snapshot_to_sync_device,
+)
 from halo.weight_sync.clients.server_calls import AsyncCall, announced_wait, wait_announced, wait_for_calls
 from halo.weight_sync.staging import ChunkStager, StagedChunk
 from halo.weight_sync.transport.bounded_waits import CHUNK_SYNC_TIMEOUT_S
@@ -33,6 +39,12 @@ POST_TIMEOUT_S = 60
 HTTP_PROBE_TIMEOUT_S = 10
 # A merely busy scheduler still answers a 1-token probe in time; a wedged one is reported, not waited out.
 GENERATION_PROBE_TIMEOUT_S = 60.0
+# How often a pipelined chunk polls for its predecessor's broadcast to retire: well under one chunk's load.
+_DELIVERY_POLL_S = 0.0002
+# The most a broadcast's root can have retired before its receiver ran: what fits in the receiver's FIFOs, NCCL_BUFFSIZE
+# (4 MiB unset) per channel for each of up to 64 channels, doubled for the LL protocols' buffers. Only a chunk past it
+# proves, by retiring, that the engine's update call for it is running.
+PIPELINED_CHUNK_MIN_BYTES = 2 * 64 * env_positive_int("NCCL_BUFFSIZE", 4 << 20)
 # One group's formation: the engine's join and the trainer's rendezvous. Read once at import, like the chunk deadline.
 GROUP_FORMATION_TIMEOUT_S = env_positive_float("HALO_WEIGHT_SYNC_FORMATION_TIMEOUT_SECONDS", 120.0)
 # The trainer is rank 0.
@@ -211,6 +223,10 @@ class WeightSyncClientBase(UpdateStream, ABC):
     CHUNK_STAGER: type[ChunkStager]
     # Route that flushes the engine's caches of the old weights where its final chunk carries no flag for it.
     CACHE_FLUSH_ENDPOINT: str | None = None
+    # Declare chunk k+1 once chunk k's broadcast retired, not once the engine replied to k: a retired broadcast means the
+    # engine's call for k is running, so k+1 queues behind it while the trainer gathers and stages k+1 beside the
+    # engine's load of k. Only for an engine that runs its update calls one at a time in arrival order.
+    PIPELINES_CHUNKS = False
     # What an update interrupted mid-stream leaves the engine holding, quoted in the refusal.
     INTERRUPTED_UPDATE_STATE = "a model that is part old weights and part new"
     # The launch flags a preflight refusal names as the remedy.
@@ -275,6 +291,9 @@ class WeightSyncClientBase(UpdateStream, ABC):
         self.group_releases_remote_half = False
         self._stager = self.CHUNK_STAGER()
         self._owns_stager = True
+        # Pipelined chunks whose update call has not replied, oldest first, with the events their broadcasts retire on.
+        self._in_flight: list[tuple[AsyncCall, list[torch.cuda.Event]]] = []
+        self._delivery_wait_s = 0.0
         self._reset_transport_state()
         self.check_server(connection_timeout)
 
@@ -651,21 +670,41 @@ class WeightSyncClientBase(UpdateStream, ABC):
 
     def update_named_param(self, name: str, weights: torch.Tensor, *, owned: bool = False):
         """Buffer a snapshot of one gathered param, sending the pending chunk first when it would overflow; ``owned``
-        marks a tensor made for this push, which needs no copy."""
+        marks a tensor made for this push, which needs no copy. A pipelining client sends once the budget is
+        crossed instead, so that every chunk but the tail is large enough to pipeline."""
+        crossing = self._cuts_past_budget()
         snapshot = snapshot_to_sync_device(
             name,
             weights,
             device=self.sync_device,
             buffered_bytes=self._buffered_bytes,
-            budget=WEIGHT_SYNC_CHUNK_BYTES,
+            budget=sys.maxsize if crossing else WEIGHT_SYNC_CHUNK_BYTES,
             flush=self.flush_chunk,
             owned=owned,
         )
         self.buffer_param(name, snapshot)
+        if crossing and self._buffered_bytes >= PIPELINED_CHUNK_BYTES:
+            self.flush_chunk()
+
+    def _sends_on_thread(self) -> bool:
+        """Over a CUDA transport only, whose packing the device orders after the gather loop's copies."""
+        return self.SENDS_ON_THREAD and self._cuts_past_budget()
+
+    def _cuts_past_budget(self) -> bool:
+        """Pipelining over a CUDA transport, the only one whose sends record the events pipelining gates on."""
+        device = self.sync_device
+        return self.PIPELINES_CHUNKS and device is not None and device.type == "cuda"
 
     def abort_weight_update(self):
         """Close an update the sync opened but cannot finish and drop the buffer; never raises. Once a chunk went
         out there is no state to return to, so the engine stays paused (:meth:`_mark_unusable`)."""
+        # Chunks still with the sender go out or fail before the update is closed; its failure is the caller's to report.
+        self._join_sender(raise_failure=False)
+        try:
+            # An early open that went through is an open update to close; one that failed cleaned up after itself.
+            self._settle_opening()
+        except Exception as e:
+            logger.debug(f"The early weight-update open on {self.base_url} failed: {e}")
         self.drain_param_buffer()
         self.release_chunk_staging()
         if not self._update_open:
@@ -834,14 +873,82 @@ class WeightSyncClientBase(UpdateStream, ABC):
             logger.warning(f"Failed to resume paused {self.BACKEND_NAME} server {context}: {e}")
 
     def _broadcast_chunk(self, chunk: list[tuple[str, torch.Tensor]], final: bool) -> None:
-        """Declare and broadcast one chunk, returning once the engine has it; ``final`` marks the last."""
+        """Declare and broadcast one chunk, returning once the engine has it; ``final`` marks the last. Under
+        :attr:`PIPELINES_CHUNKS` it returns once the broadcast is queued, and the reply is read later."""
         self.prepare_chunk_send(chunk)
+        if self.PIPELINES_CHUNKS:
+            # The previous call must be running on the engine before this one is sent, or the two could swap.
+            self._await_delivery()
         declared = self.declare_chunk(chunk, final)
         try:
             self.send_chunk(chunk)
-            declared.wait(timeout=CHUNK_SYNC_TIMEOUT_S)
+            # The tail, a chunk too small for its retirement to prove the engine took it, and a transport with no
+            # event to gate the next chunk on wait for the reply, as without pipelining.
+            large = sum(tensor.nbytes for _, tensor in chunk) > PIPELINED_CHUNK_MIN_BYTES
+            sent = self.record_chunk_sent() if self.PIPELINES_CHUNKS and large and not final else []
+            if not sent:
+                declared.wait(timeout=CHUNK_SYNC_TIMEOUT_S)
         except Exception as e:
+            self._in_flight.clear()
             self._fail_chunk(e, declared)
+        if sent:
+            self._in_flight.append((declared, sent))
+
+    def record_chunk_sent(self) -> list[torch.cuda.Event]:
+        """Events that pass once every broadcast queued so far retired; none where the transport queues no stream
+        work to record them on."""
+        return []
+
+    def _await_delivery(self) -> None:
+        """Block until every pipelined chunk's broadcast retired, raising the first failed update call. A failed call
+        leaves its own or a later broadcast with no receiver, so the transport is aborted to free it."""
+        started = time.monotonic()
+        deadline = started + CHUNK_SYNC_TIMEOUT_S
+        try:
+            self._await_delivery_until(deadline)
+        finally:
+            self._delivery_wait_s += time.monotonic() - started
+
+    def _await_delivery_until(self, deadline: float) -> None:
+        while self._in_flight:
+            failed = next((call for call, _ in self._in_flight if call.error is not None), None)
+            if failed is not None:
+                self._in_flight.clear()
+                self.abort_transport()
+                self._fail_chunk(failed.error, failed)
+            # NCCL retires one communicator's broadcasts in order, so the newest chunk's events cover the rest.
+            if all(event.query() for event in self._in_flight[-1][1]):
+                return
+            if time.monotonic() > deadline:
+                self._in_flight.clear()
+                self.abort_transport()
+                raise TimeoutError(
+                    f"{self.BACKEND_NAME} server {self.base_url} took no pipelined weight chunk for "
+                    f"{CHUNK_SYNC_TIMEOUT_S:.0f}s — server wedged?"
+                )
+            time.sleep(_DELIVERY_POLL_S)
+
+    def _drain_in_flight(self) -> None:
+        """Wait for every pipelined chunk's reply, raising the first failure; the update is complete after it."""
+        chunks, blocked, started = len(self._in_flight), self._delivery_wait_s, time.monotonic()
+        try:
+            self._await_delivery()
+            for call, _ in self._in_flight:
+                call.wait(timeout=CHUNK_SYNC_TIMEOUT_S)
+        except Exception as e:
+            failed = next((call for call, _ in self._in_flight if call.error is not None), None)
+            self._in_flight.clear()
+            if failed is None:
+                raise
+            self._fail_chunk(e, failed)
+        self._in_flight.clear()
+        if chunks:
+            logger.info(
+                f"Pipelined weight push to {self.base_url}: {self._chunks_sent} chunks, {blocked:.3f}s blocked "
+                f"before declaring one, {time.monotonic() - started:.3f}s draining the replies at the close, "
+                f"{getattr(self, 'send_s', 0.0):.3f}s queueing broadcasts"
+            )
+            self.send_s = 0.0
 
     def _raise_if_server_failed(self, error: Exception, server_call: AsyncCall, hint: str = "") -> None:
         """Raise ``error`` naming the server's own failure, which sits on an unjoined thread, when it recorded one."""
@@ -916,7 +1023,11 @@ class WeightSyncClientBase(UpdateStream, ABC):
         """Send ``tail`` and close the update; the resume follows."""
         try:
             self._transmit_chunk(tail, final=True)
+            # Before the close, which the engine would otherwise run beside a chunk still loading.
+            self._drain_in_flight()
             self.release_send_buffers()
             self.end_engine_update(flushed=bool(tail))
         finally:
+            self._in_flight.clear()
+            self._delivery_wait_s = 0.0
             self.abandon_update_session()

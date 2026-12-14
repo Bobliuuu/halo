@@ -130,10 +130,12 @@ class EPGatherMixin:
         retain: bool = True,
         dst: int | None = None,
         stream: torch.cuda.Stream | None = None,
+        after: torch.cuda.Event | None = None,
     ) -> ExpertGather:
         """COLLECTIVE (see :meth:`gather_expert_tensors`). Issues this layer's gather and returns before it completes
         when ``stream`` is given, so the caller can forward the previous layer meanwhile; the collective order on
-        every rank is the order of the calls. ``merge_lora`` folds each grouped-LoRA delta into its weight, so the RL
+        every rank is the order of the calls; ``after``, recorded by the caller, is all the gather waits for there instead of
+        the caller's whole stream. ``merge_lora`` folds each grouped-LoRA delta into its weight, so the RL
         weight sync ships the trained experts rather than the frozen base."""
         # Gated on built adapters, not the flag: the weight sync asks for the fold unconditionally.
         if merge_lora and self.has_expert_lora and self.expert_tp_size > 1:
@@ -149,7 +151,10 @@ class EPGatherMixin:
         caller = torch.cuda.current_stream() if stream is not None else None
         with torch.cuda.stream(stream) if stream is not None else contextlib.nullcontext():
             if stream is not None:
-                stream.wait_stream(caller)
+                if after is not None:
+                    stream.wait_event(after)
+                else:
+                    stream.wait_stream(caller)
             local = {}
             for attr, param in self._base_expert_named_params():
                 local[attr] = materialize_dtensor(param.data)

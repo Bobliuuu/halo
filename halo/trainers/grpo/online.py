@@ -10,6 +10,7 @@ from typing import Any
 import torch
 import trl.generation.vllm_client as _trl_vllm_client
 import trl.generation.vllm_generation as _trl_vllm_generation
+from transformers import TrainerCallback
 from trl import GRPOTrainer
 
 from halo.configs.grpo import EarlyStopConfig, RLRRConfig
@@ -57,6 +58,23 @@ from halo.trainers.metrics.token_metrics import effective_loss_mask
 from halo.trainers.metrics.world_metrics import world_sums
 
 logger = logging.getLogger(__name__)
+
+
+class _OpenPushAtOptimizerStep(TrainerCallback):
+    """Starts opening the rollout engine's next weight update when the optimizer step begins. Online GRPO generates
+    before the step and pushes after it, so the engine is idle in between: the open (identity read, pause, session,
+    ~45 ms) runs beside the step instead of ahead of the push, which joins it. A run that ends or fails before the push
+    closes the update with the client (its exit hook)."""
+
+    def __init__(self, trainer):
+        self._trainer = trainer
+
+    def on_pre_optimizer_step(self, args, state, control, **kwargs):
+        if not self._trainer.accelerator.is_main_process:
+            return
+        client = getattr(getattr(self._trainer, "vllm_generation", None), "vllm_client", None)
+        if client is not None and hasattr(client, "open_early"):
+            client.open_early()
 
 
 class DistributedOnlineGRPOTrainer(
@@ -117,6 +135,7 @@ class DistributedOnlineGRPOTrainer(
             super().__init__(*args, **kwargs)
         if early_stop is not None:
             self.add_callback(early_stop)
+        self.add_callback(_OpenPushAtOptimizerStep(self))
 
         if self._rlrr_config is not None and is_global_main_process():
             logger.info("RLRR relative-reward shaping enabled (mode=%s)", self._rlrr_config.mode)

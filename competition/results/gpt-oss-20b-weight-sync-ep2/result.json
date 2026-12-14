@@ -1,0 +1,240 @@
+{
+ "row": "gpt-oss-20b-weight-sync-ep2",
+ "method": "grpo-online",
+ "launcher": "compose",
+ "unit": "seconds",
+ "model": {
+  "id": "unsloth/gpt-oss-20b-BF16",
+  "revision": "cc89b3e7fd423253264883a80a4fa5abc619649f"
+ },
+ "base_commit": "e4048dd7cbbfbc71dacf58281fa0f9063675af9f",
+ "head_commit": "0aadc8bb6b24c565fc43f6d1ecdcbc77239e24bd",
+ "config": "scripts/benchmarks/reference/configs/gpt-oss-20b-online-grpo-ep2.yaml",
+ "kit": {
+  "scripts/benchmarks/reference/compare.py": {
+   "head": "e3eb61ee95a1f9976fe4c6fa3c48e31bfaa6fee0a0739c854438d6dcb4cbeaf2",
+   "base": "e3eb61ee95a1f9976fe4c6fa3c48e31bfaa6fee0a0739c854438d6dcb4cbeaf2"
+  },
+  "scripts/benchmarks/reference/rows.py": {
+   "head": "760f881f23db1ede9c0a21708ca598f7cda6d32f4bcecda1d50ce3fcf8c19940",
+   "base": "760f881f23db1ede9c0a21708ca598f7cda6d32f4bcecda1d50ce3fcf8c19940"
+  },
+  "scripts/benchmarks/reference/provenance.py": {
+   "head": "936abff5c178d978b378aed7ce4ba600810cd8bbc6defe8cb1c5a99e424a5c8b",
+   "base": "936abff5c178d978b378aed7ce4ba600810cd8bbc6defe8cb1c5a99e424a5c8b"
+  },
+  "scripts/benchmarks/reference/launching.py": {
+   "head": "64df16b407aae775ebebaab3652105cae1c18a2d09a74da834053cd134acc0a2",
+   "base": "64df16b407aae775ebebaab3652105cae1c18a2d09a74da834053cd134acc0a2"
+  },
+  "scripts/benchmarks/reference/judging.py": {
+   "head": "9c264a14fd3ab4725260dfc571d1169556bf2efd1415e9d5411c67b224b3ef0d",
+   "base": "9c264a14fd3ab4725260dfc571d1169556bf2efd1415e9d5411c67b224b3ef0d"
+  },
+  "scripts/benchmarks/reference/recording.py": {
+   "head": "16f0219325679e378c1dd8e7b9c495f4e874fce2b499f6d552c6ff5c43579ec8",
+   "base": "16f0219325679e378c1dd8e7b9c495f4e874fce2b499f6d552c6ff5c43579ec8"
+  },
+  "scripts/benchmarks/reference/data.py": {
+   "head": "6612ccef1a3e1f726aaf0b6d9534cae97c51023ac8757ce21a0f581508c74ef8",
+   "base": "6612ccef1a3e1f726aaf0b6d9534cae97c51023ac8757ce21a0f581508c74ef8"
+  },
+  "scripts/benchmarks/reference/canonical.py": {
+   "head": "334a061279052b0dcccd49f5812c45c4071773c7648d0c2396c847d108c415ec",
+   "base": "334a061279052b0dcccd49f5812c45c4071773c7648d0c2396c847d108c415ec"
+  },
+  "scripts/benchmarks/reference/preference_data.py": {
+   "head": "c7ba841ee4e64ef36878e51173814565fc6e4b5efada06509e70ab75fbfa29e8",
+   "base": "c7ba841ee4e64ef36878e51173814565fc6e4b5efada06509e70ab75fbfa29e8"
+  },
+  "scripts/benchmarks/reference/labelled_data.py": {
+   "head": "5f805ca7d197b885c8a89590a7e0ab9441c137e8d6f9771527d6178c18db50bc",
+   "base": "5f805ca7d197b885c8a89590a7e0ab9441c137e8d6f9771527d6178c18db50bc"
+  },
+  "scripts/benchmarks/reference/rollouts.py": {
+   "head": "94ac934bc24f882aed3ab40bf56e43b8715d9045ec13da1824cb1867c8875a47",
+   "base": "94ac934bc24f882aed3ab40bf56e43b8715d9045ec13da1824cb1867c8875a47"
+  },
+  "scripts/benchmarks/reference/preparation.py": {
+   "head": "87d0078ca92f6e325ff0c24ee74c8b5c9f8353a07e3cd306bf5de746d509f413",
+   "base": "87d0078ca92f6e325ff0c24ee74c8b5c9f8353a07e3cd306bf5de746d509f413"
+  },
+  "scripts/benchmarks/reference/rl_metrics.py": {
+   "head": "42f6de184b6e1bc6ca88806fdbfbe95035e30c7a191ad3b22b329425c3470f65",
+   "base": "42f6de184b6e1bc6ca88806fdbfbe95035e30c7a191ad3b22b329425c3470f65"
+  },
+  "scripts/benchmarks/reference/rows.yaml": {
+   "head": "8e7d7a824e3634ca58bef528485d2b064b61a607b64bbaee5ac2d7fe969fe79c",
+   "base": "8e7d7a824e3634ca58bef528485d2b064b61a607b64bbaee5ac2d7fe969fe79c"
+  },
+  "tests/common/equivalence/revisions.py": {
+   "head": "34a84b78f94219ccbb5ab2322cba199fb55440cf31d5eed713fb4a019c9def56",
+   "base": "34a84b78f94219ccbb5ab2322cba199fb55440cf31d5eed713fb4a019c9def56"
+  },
+  "tests/common/ports.py": {
+   "head": "d16162ddf249b2407162d50b7ef5f47e7e6e5f07b422445e16ef374e32973507",
+   "base": "d16162ddf249b2407162d50b7ef5f47e7e6e5f07b422445e16ef374e32973507"
+  },
+  "scripts/benchmarks/reference/configs/gpt-oss-20b-online-grpo-ep2.yaml": {
+   "head": "7b970cedeb9eef4e5b120f45f44fa06d4126a58253d0799c4539e66423d8f84a",
+   "base": "7b970cedeb9eef4e5b120f45f44fa06d4126a58253d0799c4539e66423d8f84a"
+  }
+ },
+ "kit_modified": false,
+ "gpus": 3,
+ "repeats": 5,
+ "steps": 20,
+ "measured_from_step": 3,
+ "seed": 42,
+ "points_complete": true,
+ "points_missing": [],
+ "points_outside_row": [],
+ "row_points": [
+  {
+   "key": "run",
+   "measured": "run",
+   "label": "steps 3 to 20"
+  }
+ ],
+ "points": [
+  {
+   "point": "steps 3 to 20",
+   "key": "run",
+   "fit_problems": [],
+   "base_fits": true,
+   "head_fits": true,
+   "base_rate": 1.8084386176277865,
+   "base_repeats": [
+    1.820842852605499,
+    1.8029454464231358,
+    1.7993889964119398,
+    1.820895123890798,
+    1.8084386176277865
+   ],
+   "base_launches": [
+    {
+     "reward_window_mean": 0.8472222222222222,
+     "logprob_gap_window_mean": 0.016767931791643303,
+     "generation_length_window_mean": 426.72222222222223,
+     "seconds_per_sync": 0.5491962134838104,
+     "rate": 1.820842852605499,
+     "file": "/workspace/runs/b1/result.json"
+    },
+    {
+     "reward_window_mean": 0.8680555555555556,
+     "logprob_gap_window_mean": 0.01681364679502116,
+     "generation_length_window_mean": 309.19444444444446,
+     "seconds_per_sync": 0.5546479523181915,
+     "rate": 1.8029454464231358,
+     "file": "/workspace/runs/b2/result.json"
+    },
+    {
+     "reward_window_mean": 0.8819444444444444,
+     "logprob_gap_window_mean": 0.02148648040990035,
+     "generation_length_window_mean": 178.46527777777777,
+     "seconds_per_sync": 0.5557442009449005,
+     "rate": 1.7993889964119398,
+     "file": "/workspace/runs/b3/result.json"
+    },
+    {
+     "reward_window_mean": 0.8611111111111112,
+     "logprob_gap_window_mean": 0.01645870144582457,
+     "generation_length_window_mean": 311.24305555555554,
+     "seconds_per_sync": 0.5491804480552673,
+     "rate": 1.820895123890798,
+     "file": "/workspace/runs/b4/result.json"
+    },
+    {
+     "reward_window_mean": 0.8402777777777778,
+     "logprob_gap_window_mean": 0.01780139406522115,
+     "generation_length_window_mean": 334.4375,
+     "seconds_per_sync": 0.5529631972312927,
+     "rate": 1.8084386176277865,
+     "file": "/workspace/runs/b5/result.json"
+    }
+   ],
+   "head_rate": 4.497307266246303,
+   "head_repeats": [
+    4.504851423141964,
+    4.495530535676216,
+    4.487973568725323,
+    4.513266409962308,
+    4.497307266246303
+   ],
+   "head_launches": [
+    {
+     "reward_window_mean": 0.8819444444444444,
+     "logprob_gap_window_mean": 0.018928918418371014,
+     "generation_length_window_mean": 147.34722222222223,
+     "seconds_per_sync": 0.221982903778553,
+     "rate": 4.504851423141964,
+     "file": "/workspace/runs/h1/result.json"
+    },
+    {
+     "reward_window_mean": 0.9027777777777778,
+     "logprob_gap_window_mean": 0.016888794489204884,
+     "generation_length_window_mean": 528.0069444444445,
+     "seconds_per_sync": 0.22244315594434738,
+     "rate": 4.495530535676216,
+     "file": "/workspace/runs/h2/result.json"
+    },
+    {
+     "reward_window_mean": 0.8888888888888888,
+     "logprob_gap_window_mean": 0.015875170317788918,
+     "generation_length_window_mean": 281.28472222222223,
+     "seconds_per_sync": 0.22281771153211594,
+     "rate": 4.487973568725323,
+     "file": "/workspace/runs/h3/result.json"
+    },
+    {
+     "reward_window_mean": 0.8819444444444444,
+     "logprob_gap_window_mean": 0.01687262740193142,
+     "generation_length_window_mean": 293.4861111111111,
+     "seconds_per_sync": 0.2215690165758133,
+     "rate": 4.513266409962308,
+     "file": "/workspace/runs/h4/result.json"
+    },
+    {
+     "reward_window_mean": 0.9027777777777778,
+     "logprob_gap_window_mean": 0.018221586890932586,
+     "generation_length_window_mean": 227.88888888888889,
+     "seconds_per_sync": 0.22235527634620667,
+     "rate": 4.497307266246303,
+     "file": "/workspace/runs/h5/result.json"
+    }
+   ],
+   "noise_margin": 0.013172242646967196,
+   "within_noise": false,
+   "speedup": 2.4868454048750803,
+   "checks": {
+    "workload": {
+     "pass": true,
+     "repeats": {}
+    },
+    "reward": {
+     "head_median": 0.8888888888888888,
+     "lowest_allowed": 0.7986111111111112,
+     "pass": true
+    },
+    "logprob_gap": {
+     "head_median": 0.016888794489204884,
+     "highest_allowed": 0.026514259373976126,
+     "pass": true
+    },
+    "generation_length": {
+     "head_median": 281.28472222222223,
+     "lowest_allowed": -69.79166666666669,
+     "pass": true
+    }
+   }
+  }
+ ],
+ "verdict": {
+  "gain": 2.4868454048750803,
+  "points_measured": 1,
+  "points_outside_noise": 1,
+  "points_fit_on_head_only": [],
+  "failed": [],
+  "pass": true
+ }
+}

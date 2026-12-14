@@ -13,6 +13,10 @@ from halo.weight_sync.transport.packed_broadcast import PACKED_BUFFER_BYTES
 # Read once at import. The forwarding rank holds this plus the largest tensor, which is a chunk of its own; each
 # chunk costs one engine round trip, so a larger budget trades memory for fewer.
 WEIGHT_SYNC_CHUNK_BYTES = env_positive_int("HALO_WEIGHT_SYNC_CHUNK_MB", PACKED_BUFFER_BYTES >> 20) << 20
+# A pipelining client's chunk, cut once crossed: its flush is a host wait on the snapshot copies, so fewer, larger chunks
+# keep the gathers queued (gpt-oss-20b on B200: 0.32 s a push at 4 GiB, 0.39 s at 1 GiB). The engine still loads in
+# packed buffers, so its memory does not grow; the forwarding rank holds two chunks and a packed copy.
+PIPELINED_CHUNK_BYTES = env_positive_int("HALO_WEIGHT_SYNC_CHUNK_MB", 4 * PACKED_BUFFER_BYTES >> 20) << 20
 
 # A block-FP8 weight and its scale are one co-load group of two, found by dtype and name, as the engine re-derives a
 # layer's kernel tensors only once both have landed.
