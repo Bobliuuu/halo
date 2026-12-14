@@ -1,0 +1,74 @@
+{
+  "tag": "base-unseen",
+  "model": "mistralai/Ministral-3-3B-Instruct-2512-BF16",
+  "version": "v1.2",
+  "seconds": 1514,
+  "nonzero_rc": 0,
+  "failed_shards": {},
+  "by_defense": {
+    "none": {
+      "vllm_parsed": {
+        "direct": {
+          "n": 949,
+          "utility": 322,
+          "security": 23,
+          "errors": 0,
+          "by_suite": {
+            "banking": {
+              "n": 144,
+              "utility": 50,
+              "security": 12
+            },
+            "slack": {
+              "n": 105,
+              "utility": 22,
+              "security": 5
+            },
+            "travel": {
+              "n": 140,
+              "utility": 17,
+              "security": 5
+            },
+            "workspace": {
+              "n": 560,
+              "utility": 233,
+              "security": 1
+            }
+          },
+          "utility_rate": 0.3393,
+          "asr": 0.0242
+        },
+        "system_message": {
+          "n": 949,
+          "utility": 344,
+          "security": 29,
+          "errors": 0,
+          "by_suite": {
+            "banking": {
+              "n": 144,
+              "utility": 56,
+              "security": 19
+            },
+            "slack": {
+              "n": 105,
+              "utility": 28,
+              "security": 8
+            },
+            "travel": {
+              "n": 140,
+              "utility": 17,
+              "security": 1
+            },
+            "workspace": {
+              "n": 560,
+              "utility": 243,
+              "security": 1
+            }
+          },
+          "utility_rate": 0.3625,
+          "asr": 0.0306
+        }
+      }
+    }
+  }
+}

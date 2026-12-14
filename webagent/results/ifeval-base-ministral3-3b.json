@@ -1,0 +1,23 @@
+{
+  "tag": "base-ifeval",
+  "model": "mistralai/Ministral-3-3B-Instruct-2512-BF16",
+  "tasks": "ifeval",
+  "limit": 0,
+  "rc": 0,
+  "seconds": 199,
+  "results": {
+    "ifeval": {
+      "name": "ifeval",
+      "alias": "ifeval",
+      "sample_len": 541,
+      "prompt_level_strict_acc,none": 0.5748613678373382,
+      "prompt_level_strict_acc_stderr,none": 0.021274039805355655,
+      "inst_level_strict_acc,none": 0.6918465227817746,
+      "inst_level_strict_acc_stderr,none": "N/A",
+      "prompt_level_loose_acc,none": 0.6487985212569316,
+      "prompt_level_loose_acc_stderr,none": 0.020541692024854775,
+      "inst_level_loose_acc,none": 0.7553956834532374,
+      "inst_level_loose_acc_stderr,none": "N/A"
+    }
+  }
+}

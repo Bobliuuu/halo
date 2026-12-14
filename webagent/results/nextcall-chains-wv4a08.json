@@ -1,0 +1,17 @@
+{
+  "tag": "nextcall-wv4a08-evalids",
+  "target": "/vol/ckpt/wise-v4-a0.8",
+  "mode": "nextcall",
+  "rows": 164,
+  "status": {
+    "single_turn": 110,
+    "ok": 54
+  },
+  "k": 4,
+  "samples": 216,
+  "mean_score": 0.6019,
+  "full_match_rate": 0.4583,
+  "name_match_rate": 0.7454,
+  "offline_grpo_rows": 16,
+  "seconds": 95
+}

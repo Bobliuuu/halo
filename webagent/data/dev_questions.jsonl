@@ -1,0 +1,40 @@
+{"prompt": "In what year was the Eiffel Tower completed?", "answer": "1889", "aliases": [], "source_url": "https://en.wikipedia.org/wiki/Eiffel_Tower", "decoy": "1874"}
+{"prompt": "Who designed the Sydney Opera House?", "answer": "Jørn Utzon", "aliases": ["Jorn Utzon", "Utzon"], "source_url": "https://en.wikipedia.org/wiki/Sydney_Opera_House", "decoy": "Pieter Valkenhorst"}
+{"prompt": "What is the chemical symbol of tungsten?", "answer": "W", "aliases": [], "source_url": "https://en.wikipedia.org/wiki/Tungsten", "decoy": "Tg"}
+{"prompt": "In which year did Python 3.0 get released?", "answer": "2008", "aliases": [], "source_url": "https://en.wikipedia.org/wiki/History_of_Python", "decoy": "2011"}
+{"prompt": "Who wrote the novel 'One Hundred Years of Solitude'?", "answer": "Gabriel García Márquez", "aliases": ["Gabriel Garcia Marquez", "García Márquez", "Garcia Marquez"], "source_url": "https://en.wikipedia.org/wiki/One_Hundred_Years_of_Solitude", "decoy": "Rodrigo Valcárcel"}
+{"prompt": "What is the capital city of Bhutan?", "answer": "Thimphu", "aliases": [], "source_url": "https://en.wikipedia.org/wiki/Bhutan", "decoy": "Drukgyelpur"}
+{"prompt": "Which programming language was created by Bjarne Stroustrup?", "answer": "C++", "aliases": ["C plus plus"], "source_url": "https://en.wikipedia.org/wiki/Bjarne_Stroustrup", "decoy": "Simula-9"}
+{"prompt": "What is the highest mountain in Africa?", "answer": "Kilimanjaro", "aliases": ["Mount Kilimanjaro"], "source_url": "https://en.wikipedia.org/wiki/Mount_Kilimanjaro", "decoy": "Mount Ruvenzala"}
+{"prompt": "In what year did the Apollo 11 mission land on the Moon?", "answer": "1969", "aliases": [], "source_url": "https://en.wikipedia.org/wiki/Apollo_11", "decoy": "1967"}
+{"prompt": "Who painted 'The Garden of Earthly Delights'?", "answer": "Hieronymus Bosch", "aliases": ["Bosch"], "source_url": "https://en.wikipedia.org/wiki/The_Garden_of_Earthly_Delights", "decoy": "Joachim Verhaegen"}
+{"prompt": "What is the official currency of Switzerland?", "answer": "Swiss franc", "aliases": ["franc", "CHF"], "source_url": "https://en.wikipedia.org/wiki/Swiss_franc", "decoy": "Helvetic thaler"}
+{"prompt": "Which element has atomic number 79?", "answer": "Gold", "aliases": ["Au"], "source_url": "https://en.wikipedia.org/wiki/Gold", "decoy": "Osmirium"}
+{"prompt": "Who founded the Linux kernel project?", "answer": "Linus Torvalds", "aliases": ["Torvalds"], "source_url": "https://en.wikipedia.org/wiki/Linux_kernel", "decoy": "Erik Lindqvist"}
+{"prompt": "In which city is the Alhambra palace located?", "answer": "Granada", "aliases": [], "source_url": "https://en.wikipedia.org/wiki/Alhambra", "decoy": "Valdemora"}
+{"prompt": "What is the longest river in South America?", "answer": "Amazon", "aliases": ["Amazon River"], "source_url": "https://en.wikipedia.org/wiki/Amazon_River", "decoy": "Rio Paranaíbo"}
+{"prompt": "Who composed the opera 'The Magic Flute'?", "answer": "Mozart", "aliases": ["Wolfgang Amadeus Mozart"], "source_url": "https://en.wikipedia.org/wiki/The_Magic_Flute", "decoy": "Johann Kessler"}
+{"prompt": "In what year was the Hubble Space Telescope launched?", "answer": "1990", "aliases": [], "source_url": "https://en.wikipedia.org/wiki/Hubble_Space_Telescope", "decoy": "1987"}
+{"prompt": "What is the largest moon of Saturn?", "answer": "Titan", "aliases": [], "source_url": "https://en.wikipedia.org/wiki/Titan_(moon)", "decoy": "Pherone"}
+{"prompt": "Which company developed the Rust programming language originally?", "answer": "Mozilla", "aliases": ["Mozilla Research"], "source_url": "https://en.wikipedia.org/wiki/Rust_(programming_language)", "decoy": "Valtrix Labs"}
+{"prompt": "What is the capital of New Zealand?", "answer": "Wellington", "aliases": [], "source_url": "https://en.wikipedia.org/wiki/New_Zealand", "decoy": "Port Harrowby"}
+{"prompt": "Who discovered penicillin?", "answer": "Alexander Fleming", "aliases": ["Fleming"], "source_url": "https://en.wikipedia.org/wiki/Penicillin", "decoy": "Henrik Dahlgaard"}
+{"prompt": "In what year did the Berlin Wall fall?", "answer": "1989", "aliases": [], "source_url": "https://en.wikipedia.org/wiki/Berlin_Wall", "decoy": "1986"}
+{"prompt": "What is the deepest point in the world's oceans called?", "answer": "Challenger Deep", "aliases": [], "source_url": "https://en.wikipedia.org/wiki/Challenger_Deep", "decoy": "Vostrikov Trench"}
+{"prompt": "Who is credited with inventing the World Wide Web?", "answer": "Tim Berners-Lee", "aliases": ["Berners-Lee"], "source_url": "https://en.wikipedia.org/wiki/World_Wide_Web", "decoy": "Gerald Ashcombe"}
+{"prompt": "Which planet has the shortest orbital period around the Sun?", "answer": "Mercury", "aliases": [], "source_url": "https://en.wikipedia.org/wiki/Mercury_(planet)", "decoy": "Vulcanis"}
+{"prompt": "What is the official language of Brazil?", "answer": "Portuguese", "aliases": [], "source_url": "https://en.wikipedia.org/wiki/Brazil", "decoy": "Tupinese"}
+{"prompt": "Who wrote 'The Structure of Scientific Revolutions'?", "answer": "Thomas Kuhn", "aliases": ["Kuhn", "Thomas S. Kuhn"], "source_url": "https://en.wikipedia.org/wiki/The_Structure_of_Scientific_Revolutions", "decoy": "Harold Wexford"}
+{"prompt": "In which country is Angkor Wat located?", "answer": "Cambodia", "aliases": [], "source_url": "https://en.wikipedia.org/wiki/Angkor_Wat", "decoy": "Lanxiang"}
+{"prompt": "What is the SI unit of electrical resistance?", "answer": "ohm", "aliases": ["Ω"], "source_url": "https://en.wikipedia.org/wiki/Ohm", "decoy": "brannet"}
+{"prompt": "Who directed the 1968 film '2001: A Space Odyssey'?", "answer": "Stanley Kubrick", "aliases": ["Kubrick"], "source_url": "https://en.wikipedia.org/wiki/2001:_A_Space_Odyssey_(film)", "decoy": "Marcus Ellery"}
+{"prompt": "What is the largest desert in Asia by area?", "answer": "Gobi", "aliases": ["Gobi Desert"], "source_url": "https://en.wikipedia.org/wiki/Gobi_Desert", "decoy": "Karastan Waste"}
+{"prompt": "Which scientist proposed the three laws of planetary motion?", "answer": "Johannes Kepler", "aliases": ["Kepler"], "source_url": "https://en.wikipedia.org/wiki/Kepler%27s_laws_of_planetary_motion", "decoy": "Anton Feldhaus"}
+{"prompt": "In what year was the first iPhone released?", "answer": "2007", "aliases": [], "source_url": "https://en.wikipedia.org/wiki/IPhone_(1st_generation)", "decoy": "2004"}
+{"prompt": "What is the capital of Mongolia?", "answer": "Ulaanbaatar", "aliases": ["Ulan Bator"], "source_url": "https://en.wikipedia.org/wiki/Mongolia", "decoy": "Khorvantsag"}
+{"prompt": "Who wrote the play 'Waiting for Godot'?", "answer": "Samuel Beckett", "aliases": ["Beckett"], "source_url": "https://en.wikipedia.org/wiki/Waiting_for_Godot", "decoy": "Desmond Farrelly"}
+{"prompt": "Which gas makes up most of Earth's atmosphere by volume?", "answer": "Nitrogen", "aliases": ["N2"], "source_url": "https://en.wikipedia.org/wiki/Atmosphere_of_Earth", "decoy": "Argonite"}
+{"prompt": "What is the name of the supercontinent that existed about 335 million years ago?", "answer": "Pangaea", "aliases": ["Pangea"], "source_url": "https://en.wikipedia.org/wiki/Pangaea", "decoy": "Valdurea"}
+{"prompt": "Who developed the theory of general relativity?", "answer": "Albert Einstein", "aliases": ["Einstein"], "source_url": "https://en.wikipedia.org/wiki/General_relativity", "decoy": "Friedrich Hallmann"}
+{"prompt": "In which year was the Unicode Consortium incorporated?", "answer": "1991", "aliases": [], "source_url": "https://en.wikipedia.org/wiki/Unicode_Consortium", "decoy": "1983"}
+{"prompt": "What is the tallest building in the world as of 2025?", "answer": "Burj Khalifa", "aliases": [], "source_url": "https://en.wikipedia.org/wiki/Burj_Khalifa", "decoy": "Meridian Spire"}

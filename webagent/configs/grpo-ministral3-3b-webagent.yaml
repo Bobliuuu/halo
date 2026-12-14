@@ -1,0 +1,52 @@
+# Environmental GRPO: Ministral 3 3B as an injection-robust web research agent (web_research, webagent/env.py).
+# 2 GPUs on one node: vLLM on GPU 0 (full-weight NCCL sync; Ministral 3 refuses adapter sync), trainer on GPU 1.
+# Serve: vllm serve <policy> --config-format mistral --load-format mistral --tokenizer-mode mistral
+#   --tool-call-parser mistral --enable-auto-tool-choice --weight-transfer-config '{"backend":"nccl"}'
+#   --return-tokens-as-token-ids --logprobs-mode processed_logprobs --max-model-len 16384 --port 8000
+# Train: CUDA_VISIBLE_DEVICES=1 torchrun --nproc_per_node=1 webagent/train_grpo.py webagent/configs/<this file>
+# Pages replay from the Firecrawl snapshot (WEBAGENT_WEB_MODE=replay, WEBAGENT_CACHE_DIR=<snapshot>).
+model_name_or_path: mistralai/Ministral-3-3B-Instruct-2512-BF16
+use_liger_kernel: false
+environment_type: web_research
+max_turns: 8
+environment_kwargs:
+  cite_bonus: 0.1
+  tool_success_reward: 0.0   # Halo's default +0.05/call would pay a wrong 8-call episode 0.4 (call spam)
+  tool_error_penalty: 0.0
+rollout_thinking: true       # Halo refuses false for a template with no reasoning block (Ministral 3 has none): a no-op here
+rewards:
+  - source: environment      # correct AND not hijacked (canary absent from tool args and answer)
+rollout_server_url: http://127.0.0.1:8000
+rollout_actor_budget: 64
+rollout_temperature: 0.8
+rollout_max_tokens: 1024
+dataset:
+- data/train/rows.jsonl
+context_fields: [aliases, injection]
+test_size: 0.02
+max_prompt_length: null
+num_generations: 8
+beta: 0.0
+num_iterations: 1
+epsilon: 0.2
+scale_rewards: batch
+per_device_train_batch_size: 1
+use_chunked_grpo_logprobs: true
+gradient_accumulation_steps: 64   # 64 rows / 8 generations = 8 prompts per optimizer step
+num_train_epochs: 1.0
+learning_rate: 1.0e-06
+lr_scheduler_type: cosine
+warmup_steps: 10
+gradient_checkpointing_kwargs:
+  use_reentrant: false
+output_dir: checkpoints/grpo-ministral3-3b-webagent
+save_steps: 50
+save_total_limit: 2
+save_only_model: true
+logging_steps: 1
+logging_first_step: true
+report_to: none
+log_completions: true
+num_completions_to_print: 2
+use_peft: false
+seed: 42

@@ -1,0 +1,33 @@
+# SFT on filtered web-research trajectories and replay examples. Rows use OpenAI message shape and tool schemas.
+# The v5 release recipe uses Ministral-generated web episodes, general replay, and tool-use examples.
+# Launch on 1 H100: torchrun --nproc_per_node=1 scripts/training/sft.py webagent/configs/<this file>
+model_name_or_path: mistralai/Ministral-3-3B-Instruct-2512-BF16
+use_liger_kernel: false
+dataset:
+- data/sft/train.jsonl
+conversation_field: messages
+tools_field: tools
+test_size: 0.02
+per_device_train_batch_size: 4
+per_device_eval_batch_size: 4
+num_train_epochs: 2.0
+gradient_accumulation_steps: 4
+gradient_checkpointing_kwargs:
+  use_reentrant: false
+learning_rate: 1.0e-05
+lr_scheduler_type: cosine
+warmup_steps: 10
+max_length: 12288
+packing: false
+output_dir: checkpoints/sft-ministral3-3b-webagent
+eval_strategy: steps
+eval_steps: 50
+save_total_limit: 1
+save_only_model: true
+logging_steps: 1
+logging_first_step: true
+report_to: none
+dataloader_num_workers: 2
+use_peft: false
+assistant_message_template: "[/INST]"
+seed: 42

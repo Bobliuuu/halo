@@ -1,0 +1,17 @@
+{
+  "tag": "nextcall-v6-evalids",
+  "target": "/vol/ckpt/wise-v6-a0.7",
+  "mode": "nextcall",
+  "rows": 164,
+  "status": {
+    "single_turn": 110,
+    "ok": 54
+  },
+  "k": 4,
+  "samples": 216,
+  "mean_score": 0.6713,
+  "full_match_rate": 0.4907,
+  "name_match_rate": 0.8519,
+  "offline_grpo_rows": 10,
+  "seconds": 124
+}

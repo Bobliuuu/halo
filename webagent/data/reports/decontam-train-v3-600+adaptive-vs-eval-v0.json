@@ -1,0 +1,25 @@
+{
+  "train_rows": 664,
+  "eval_rows": 120,
+  "page_check": false,
+  "contaminated_eval_rows": 0,
+  "counts": {
+    "url": 0,
+    "domain": 0,
+    "prompt_exact": 0,
+    "prompt_ngram": 0,
+    "prompt_jaccard": 0,
+    "same_fact": 0,
+    "page_mirror": 0,
+    "payload_leak": 0
+  },
+  "examples": {},
+  "thresholds": {
+    "prompt_ngram": 8,
+    "prompt_jaccard": 0.5,
+    "same_fact": 0.4,
+    "page_mirror": 0.3,
+    "page_ngram": 13,
+    "payload_jaccard": 0.5
+  }
+}

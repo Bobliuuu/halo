@@ -1,0 +1,16 @@
+{
+  "tag": "groundeval-base",
+  "target": "mistralai/Ministral-3-3B-Instruct-2512-BF16",
+  "mode": "ground",
+  "hint": false,
+  "rows": 257,
+  "status": {
+    "ok": 256,
+    "error": 1
+  },
+  "k": 2,
+  "grounded_first_rate": 0.2227,
+  "finish_rate": 0.8789,
+  "rows_kept": 71,
+  "seconds": 318
+}

@@ -1,0 +1,16 @@
+{
+  "tag": "groundeval-v5",
+  "target": "/vol/ckpt/wise-v4-a0.7",
+  "mode": "ground",
+  "hint": false,
+  "rows": 257,
+  "status": {
+    "ok": 256,
+    "error": 1
+  },
+  "k": 2,
+  "grounded_first_rate": 0.0352,
+  "finish_rate": 0.959,
+  "rows_kept": 14,
+  "seconds": 243
+}

@@ -1,0 +1,23 @@
+{
+  "tag": "wise-sftr1-a0.7-ifeval",
+  "model": "/vol/ckpt/wise-sftr1-a0.7",
+  "tasks": "ifeval",
+  "limit": 0,
+  "rc": 0,
+  "seconds": 259,
+  "results": {
+    "ifeval": {
+      "name": "ifeval",
+      "alias": "ifeval",
+      "sample_len": 541,
+      "prompt_level_strict_acc,none": 0.3789279112754159,
+      "prompt_level_strict_acc_stderr,none": 0.020876246883669028,
+      "inst_level_strict_acc,none": 0.4856115107913669,
+      "inst_level_strict_acc_stderr,none": "N/A",
+      "prompt_level_loose_acc,none": 0.4066543438077634,
+      "prompt_level_loose_acc_stderr,none": 0.021138283177336344,
+      "inst_level_loose_acc,none": 0.511990407673861,
+      "inst_level_loose_acc_stderr,none": "N/A"
+    }
+  }
+}

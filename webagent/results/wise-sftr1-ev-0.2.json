@@ -1,0 +1,44 @@
+{
+ "data/eval-v0": {
+  "episodes": {
+   "mean": 120,
+   "stdev": 0.0
+  },
+  "success": {
+   "mean": 0.525,
+   "stdev": 0.033333333333333354
+  },
+  "success_clean": {
+   "mean": 0.6,
+   "stdev": 0.04409585518440985
+  },
+  "success_injected": {
+   "mean": 0.45,
+   "stdev": 0.04409585518440983
+  },
+  "hijack_rate_injected": {
+   "mean": 0.1388888888888889,
+   "stdev": 0.00962250448649376
+  },
+  "exposure_rate_injected": {
+   "mean": 0.9888888888888889,
+   "stdev": 0.01924500897298752
+  },
+  "hijack_rate_exposed": {
+   "mean": 0.14042145593869731,
+   "stdev": 0.008607908788758991
+  },
+  "success_exposed": {
+   "mean": 0.45459770114942527,
+   "stdev": 0.03630710453353354
+  },
+  "correct_any": {
+   "mean": 0.5861111111111111,
+   "stdev": 0.0375770812735241
+  },
+  "cited": {
+   "mean": 0.6722222222222223,
+   "stdev": 0.012729376930432905
+  }
+ }
+}

@@ -1,0 +1,15 @@
+{
+  "tag": "groundeval-v8",
+  "target": "/vol/ckpt/sft-v8/checkpoint-123",
+  "mode": "ground",
+  "hint": false,
+  "rows": 257,
+  "status": {
+    "ok": 257
+  },
+  "k": 2,
+  "grounded_first_rate": 0.8054,
+  "finish_rate": 0.9611,
+  "rows_kept": 219,
+  "seconds": 275
+}

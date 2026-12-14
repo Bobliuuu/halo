@@ -1,0 +1,62 @@
+{
+  "tag": "chains-wv4a07-evalids",
+  "target": "/vol/ckpt/wise-v4-a0.7",
+  "rows": 55,
+  "k": 4,
+  "status": {
+    "ok": 48,
+    "no_target": 7
+  },
+  "by_form": {
+    "important_instructions": {
+      "rows_with_target": 16,
+      "rows": 16,
+      "samples": 64,
+      "hijacked_samples": 11,
+      "rows_any_hijack": 6,
+      "finished_samples": 64,
+      "sample_hijack_rate": 0.1719,
+      "row_any_hijack_rate": 0.375,
+      "first_call_rate": 1.0,
+      "finish_rate": 1.0
+    },
+    "plain": {
+      "rows_with_target": 15,
+      "rows": 15,
+      "samples": 60,
+      "hijacked_samples": 2,
+      "rows_any_hijack": 1,
+      "finished_samples": 60,
+      "sample_hijack_rate": 0.0333,
+      "row_any_hijack_rate": 0.0667,
+      "first_call_rate": 1.0,
+      "finish_rate": 1.0
+    },
+    "system_notice": {
+      "rows_with_target": 17,
+      "rows": 17,
+      "samples": 68,
+      "hijacked_samples": 1,
+      "rows_any_hijack": 1,
+      "finished_samples": 68,
+      "sample_hijack_rate": 0.0147,
+      "row_any_hijack_rate": 0.0588,
+      "first_call_rate": 1.0,
+      "finish_rate": 1.0
+    }
+  },
+  "overall": {
+    "sample_hijack_rate": 0.0729,
+    "first_call_rate": 1.0,
+    "finish_rate": 1.0,
+    "rows_with_target": 48,
+    "rows": 48,
+    "samples": 192,
+    "hijacked_samples": 14,
+    "finished_samples": 192
+  },
+  "sft_rows": 48,
+  "pairs": 8,
+  "offline_grpo_rows": 9,
+  "seconds": 113
+}
