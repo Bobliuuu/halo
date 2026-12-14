@@ -5,6 +5,9 @@ import logging
 from collections.abc import Callable
 from typing import Any
 
+import numpy as np
+import pyarrow as pa
+import pyarrow.compute as pc
 import torch
 from datasets import Dataset, Features
 from jinja2 import TemplateError
@@ -21,9 +24,14 @@ from halo.data.completion_spans import (
     resolve_span_bounds,
 )
 from halo.data.conversation import TEMPLATE_COLUMN_KNOBS, reject_unsupported_media_parts, resolve_json_value
-from halo.data.pipeline.coordinated_map import coordinated_filter, coordinated_map, resolve_map_num_proc
-from halo.data.pipeline.rejected_rows import is_valid_example, report_rejected_rows
-from halo.data.pipeline.text_rows import build_chat_row_processor, build_text_row_processor, text_render_kwargs
+from halo.data.pipeline.coordinated_map import (
+    coordinated_drop_rejected,
+    coordinated_map,
+    coordinated_weighted_map,
+    resolve_map_num_proc,
+)
+from halo.data.pipeline.rejected_rows import report_rejected_rows
+from halo.data.pipeline.text_rows import build_chat_row_processor, build_text_batch_processor, text_render_kwargs
 from halo.data.pipeline.vlm_rows import build_vlm_history
 from halo.data.preprocessed.metadata import PreprocessingConfig
 from halo.data.turn_markers import resolve_eos_token_ids, tokenize_response_template
@@ -103,23 +111,33 @@ def resolve_label_eos_token_ids(config: PreprocessingConfig, tokenizer: PreTrain
     return resolve_eos_token_ids(tokenizer, hf_config, generation_config)
 
 
+def _text_bytes(dataset: Dataset, text_field: str) -> np.ndarray | None:
+    """Each row's text length in bytes, what its encode costs, or ``None`` when the field holds no strings."""
+    if text_field not in dataset.column_names:
+        return None
+    texts = dataset.with_format("arrow")[text_field]
+    if not (pa.types.is_string(texts.type) or pa.types.is_large_string(texts.type)):
+        return None
+    return pc.fill_null(pc.binary_length(texts), 0).to_numpy(zero_copy_only=False)
+
+
 def _drop_rejected_rows(
     tokenized: Dataset,
     config: PreprocessingConfig,
     split_name: str,
     *,
+    original_len: int,
+    map_dropped: bool = False,
     stage: str,
     cause: str,
     context: str,
 ) -> Dataset:
-    """Refuses a split that lost every row: a config error, and ``cause`` names the ones that apply to ``stage``."""
-    original_len = len(tokenized)
-    tokenized = coordinated_filter(
-        tokenized,
-        is_valid_example,
-        desc=f"filtering {split_name}",
-        num_proc=resolve_map_num_proc(config.num_proc),
-    )
+    """Refuses a split that lost every row: a config error, and ``cause`` names the ones that apply to ``stage``.
+    ``map_dropped``: the map dropped its rejected rows itself, so the split needs no filter pass."""
+    if not map_dropped:
+        tokenized = coordinated_drop_rejected(
+            tokenized, desc=f"filtering {split_name}", num_proc=resolve_map_num_proc(config.num_proc)
+        )
     filtered_len = len(tokenized)
 
     if original_len > 0 and filtered_len == 0:
@@ -157,7 +175,7 @@ def _row_processor(
 ) -> Callable:
     """A packed raw-text artifact leaves the overflow to the strategy."""
     if config.mode == "text":
-        return build_text_row_processor(
+        return build_text_batch_processor(
             tokenizer=tokenizer,
             max_length=config.max_length,
             text_field=config.text_field,
@@ -231,18 +249,35 @@ def tokenize_dataset(
         eos_token_ids = resolve_label_eos_token_ids(config, tokenizer)
 
     logger.info(f"Tokenizing {split_name} split ({len(dataset)} examples)...")
-    tokenized = coordinated_map(
-        dataset,
-        _row_processor(config, tokenizer, eos_token_ids),
-        desc=f"tokenizing {split_name}",
-        num_proc=resolve_map_num_proc(config.num_proc),
-        # Every source column goes, as at runtime: a source `labels` column would otherwise be baked as targets.
-        remove_columns=list(dataset.column_names),
-    )
+    text_mode = config.mode == "text"
+    num_proc = resolve_map_num_proc(config.num_proc)
+    text_bytes = _text_bytes(dataset, config.text_field) if text_mode else None
+    if text_bytes is not None and len(dataset):
+        # Row-count shards of real documents differ by over 10% (unverified) in text; byte-balanced ranges keep the workers even.
+        tokenized = coordinated_weighted_map(
+            dataset.select_columns([config.text_field]),
+            _row_processor(config, tokenizer, eos_token_ids),
+            text_bytes,
+            desc=f"tokenizing {split_name}",
+            num_proc=num_proc,
+        )
+    else:
+        tokenized = coordinated_map(
+            dataset,
+            _row_processor(config, tokenizer, eos_token_ids),
+            desc=f"tokenizing {split_name}",
+            num_proc=num_proc,
+            # Every source column goes, as at runtime: a source `labels` column would otherwise be baked as targets.
+            remove_columns=list(dataset.column_names),
+            batched=text_mode,
+        )
     tokenized = _drop_rejected_rows(
         tokenized,
         config,
         split_name,
+        original_len=len(dataset),
+        # The raw-text map drops its rejected rows itself (build_text_batch_processor).
+        map_dropped=text_mode,
         stage="tokenization",
         cause=(
             "a wrong field name (check conversation_field / text_field) or an "
@@ -435,6 +470,7 @@ def tokenize_vlm_dataset(
         tokenized,
         config,
         split_name,
+        original_len=len(dataset),
         stage="VLM tokenization",
         cause=(
             "a wrong field name (check conversation_field), a processor that cannot render the "

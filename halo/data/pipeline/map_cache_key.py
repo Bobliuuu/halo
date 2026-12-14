@@ -78,6 +78,20 @@ def _template_sig(chat_template: Any) -> str | None:
     return None
 
 
+def _backend_content(serialized: str) -> str:
+    """A serialized fast backend without its per-call keys. The serializer writes them right after ``version`` and
+    before ``added_tokens``, and escapes every quote inside a string, so they are cut out of the text: parsing and
+    re-dumping it costs about a second (unverified) for a 262k vocabulary. Any other layout is parsed."""
+    version, cut, rest = serialized.partition(',"truncation":')
+    _, kept, content = rest.partition(',"added_tokens":')
+    if cut and kept and version.startswith('{"version":'):
+        return version + kept + content
+    state = json.loads(serialized)
+    for key in _MUTABLE_BACKEND_STATE_KEYS:
+        state.pop(key, None)
+    return json.dumps(state, sort_keys=True)
+
+
 def _tokenizer_content_sig(val: Any) -> str | None:
     """Content hash of what a tokenizer does to text: its fast backend's state minus the per-call keys, else its
     vocab. ``None`` when neither is readable, warned once per type when reading raised: the ``name_or_path``
@@ -85,10 +99,7 @@ def _tokenizer_content_sig(val: Any) -> str | None:
     try:
         backend = getattr(val, "backend_tokenizer", None)
         if backend is not None:
-            state = json.loads(backend.to_str())
-            for key in _MUTABLE_BACKEND_STATE_KEYS:
-                state.pop(key, None)
-            return hashlib.md5(json.dumps(state, sort_keys=True).encode()).hexdigest()[:16]
+            return hashlib.md5(_backend_content(backend.to_str()).encode()).hexdigest()[:16]
         get_vocab = getattr(val, "get_vocab", None)
         if callable(get_vocab):
             return hashlib.md5(json.dumps(sorted(get_vocab().items())).encode()).hexdigest()[:16]

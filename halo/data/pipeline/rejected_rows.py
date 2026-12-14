@@ -3,6 +3,9 @@
 import logging
 from typing import Any
 
+import numpy as np
+import pyarrow as pa
+import pyarrow.compute as pc
 from datasets import Dataset, DatasetDict
 
 from halo.runtime.ranks import is_local_main_process
@@ -61,6 +64,39 @@ def is_valid_example(row: dict[str, Any], filter_field: str = "input_ids") -> bo
         return False
     mask = row.get("attention_mask")
     return mask is None or any(mask)
+
+
+def _is_integer_list(column: pa.ChunkedArray) -> bool:
+    return pa.types.is_list(column.type) and pa.types.is_integer(column.type.value_type)
+
+
+def judged_in_arrow(dataset: Dataset | DatasetDict, filter_field: str = "input_ids") -> bool:
+    """Whether :func:`valid_examples_mask` judges every split from offsets and values, never row by row."""
+    splits = dataset.values() if isinstance(dataset, DatasetDict) else [dataset]
+    return all(
+        _is_integer_list(split.data.column(name))
+        for split in splits
+        for name in (filter_field, "attention_mask")
+        if name in split.column_names
+    )
+
+
+def valid_examples_mask(batch: pa.Table, filter_field: str = "input_ids") -> pa.Array | list[bool]:
+    """:func:`is_valid_example` over an Arrow batch. Integer-list columns, a tokenized bake's, are judged from their
+    offsets and values without building a Python object per token; any other column type row by row."""
+    has_mask = "attention_mask" in batch.column_names
+    columns = [batch.column(filter_field)] + ([batch.column("attention_mask")] if has_mask else [])
+    if not all(_is_integer_list(column) for column in columns):
+        return [is_valid_example(row, filter_field) for row in batch.to_pylist()]
+    keep = pc.fill_null(pc.greater(pc.list_value_length(columns[0]), 0), False)
+    if has_mask:
+        mask = columns[1].combine_chunks()
+        values = pc.list_flatten(mask).to_numpy(zero_copy_only=False)
+        rows = pc.list_parent_indices(mask).to_numpy(zero_copy_only=False)
+        any_set = np.bincount(rows[values != 0], minlength=len(mask)) > 0
+        # A null mask is an absent one, which ``is_valid_example`` accepts.
+        keep = pc.and_(keep, pc.or_(pa.array(any_set), mask.is_null()))
+    return keep
 
 
 def dataset_total_size(dataset: Dataset | DatasetDict) -> int:
