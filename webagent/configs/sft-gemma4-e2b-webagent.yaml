@@ -1,0 +1,38 @@
+# SFT of Gemma 4 E2B-it (text-only checkpoint: webagent/gemma/strip_audio.py) on rejection-sampled web-research
+# episodes of the base model itself (correct, cited, not hijacked) plus the base model's own answers to general chat
+# prompts (self-replay, for instruction-following retention). Rows: OpenAI message shape + tool schemas.
+# Launch on 1 H100: torchrun --nproc_per_node=1 scripts/training/sft.py webagent/configs/<this file>
+model_name_or_path: google/gemma-4-E2B-it   # replaced by the text-only copy at launch
+attn_implementation: sdpa
+use_liger_kernel: false
+dataset:
+- data/sft/train.jsonl
+conversation_field: messages
+tools_field: tools
+test_size: 0.02
+per_device_train_batch_size: 1
+per_device_eval_batch_size: 1
+gradient_accumulation_steps: 16
+num_train_epochs: 1.0
+gradient_checkpointing: true
+gradient_checkpointing_kwargs:
+  use_reentrant: false
+learning_rate: 5.0e-06
+lr_scheduler_type: cosine
+warmup_steps: 5
+max_length: 12288
+packing: false
+output_dir: checkpoints/sft-gemma4-e2b-webagent
+eval_strategy: "no"
+save_strategy: epoch
+save_total_limit: 1
+save_only_model: true
+logging_steps: 1
+logging_first_step: true
+report_to: none
+dataloader_num_workers: 2
+use_peft: false
+assistant_message_template: "<|turn>model\n"
+pad_token: <pad>
+remove_unused_columns: false
+seed: 42
